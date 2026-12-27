@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Horn aktualisieren (Gaeste-Zugang und Admin-Bereich):  sudo bash ~/horn-update/update.sh
+# Bei einem Fehler wird automatisch die vorherige Version wiederhergestellt.
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "Bitte mit sudo starten."; exit 1; }
+D=$(cd "$(dirname "$0")" && pwd); Z=/opt/intercom; B=$Z/vorher
+python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$D/intercom.py"
+C=/etc/default/intercom
+rm -rf $B; install -d -m 750 $B; cp -p $Z/intercom.py $Z/app/index.html $Z/app/manifest.webmanifest $C $B/
+install -m 755 "$D/intercom.py" $Z/intercom.py
+install -m 644 "$D/app/index.html" $Z/app/index.html
+install -m 644 "$D/app/manifest.webmanifest" $Z/app/manifest.webmanifest
+sed -i 's/^INTERCOM_NAME=.*/INTERCOM_NAME="Transalpin"/' $C
+chown root:intercom $C; chmod 640 $C
+systemctl restart intercom
+for _ in $(seq 20); do
+  sleep 1
+  if [ -f $Z/guest.json ] && curl -fs -o /dev/null http://127.0.0.1:8080/app/; then
+    echo "OK - Update installiert."; exit 0
+  fi
+done
+install -m 755 $B/intercom.py $Z/intercom.py; install -m 644 $B/index.html $B/manifest.webmanifest $Z/app/
+cp -p $B/intercom $C
+systemctl restart intercom
+echo "FEHLER - vorherige Version wiederhergestellt."; exit 1

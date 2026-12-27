@@ -1,0 +1,15 @@
+# Geheimnisse und Zustand vom Pi, gehören nie ins Repo
+default-intercom
+guest.json
+*.env
+ddns-key.sh
+wg*.conf
+/volume
+# Eigene Töne liegen nur auf dem Pi (Rechte ungeklärt), Start-Clips sind in pi/clips
+/clips/
+# Sprachausgabe wird von pi/install_tts.sh geladen
+venv/
+*.onnx
+*.onnx.json
+__pycache__/
+.DS_Store

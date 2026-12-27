@@ -1,0 +1,16 @@
+[Unit]
+Description=Intercom-Empfänger (Lautsprecher am Kamerastandort)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+User=intercom
+Group=intercom
+SupplementaryGroups=audio
+EnvironmentFile=/etc/default/intercom
+ExecStart=/usr/bin/python3 /opt/intercom/intercom.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

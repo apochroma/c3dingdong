@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Transalpin">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Schaltzentrale 3cDinDong Transalpin</title>
+<style>
+  :root {
+    --bg: #111418; --panel: #1a1f26; --line: #2a313b; --text: #e7ebf0; --muted: #8b95a3;
+    --ok: #3ccf7a; --off: #5b6470; --live: #e5484d; --accent: #3b82f6; --warn: #f5a524;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .hint { color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 20px; padding: 20px 24px; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; color: var(--text); background: #252c36; border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+  button:hover { background: #2d3541; }
+  button:disabled { opacity: .45; cursor: default; }
+  .site { padding: 10px; border-radius: 8px; border: 1px solid transparent; user-select: none; }
+  .site + .site { margin-top: 6px; }
+  .site label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .site .vol { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+  .site .vol[hidden] { display: none; }
+  .site .vol input { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .site .vol output { width: 48px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+  .site:hover { background: #20262e; }
+  .site.sel { border-color: var(--accent); background: #1c2633; }
+  .site input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--off); flex: none; }
+  .dot.on { background: var(--ok); }
+  .dot.live { background: var(--live); box-shadow: 0 0 0 4px rgba(229,72,77,.25); }
+  .site .name { font-weight: 600; }
+  .site .sub { color: var(--muted); font-size: 12px; }
+  #ptt { width: 100%; min-height: 170px; font-size: 22px; font-weight: 700; border-radius: 14px;
+    background: #1d3a2a; border: 2px solid #2b6a45; touch-action: none; user-select: none; }
+  #ptt:hover { background: #224632; }
+  #ptt.connecting { background: #4a3b12; border-color: var(--warn); }
+  #ptt.live { background: var(--live); border-color: #ff8a8d; color: #fff; }
+  #ptt small { display: block; font-size: 13px; font-weight: 400; opacity: .8; margin-top: 6px; }
+  .meter { height: 8px; background: #0c0f12; border-radius: 4px; overflow: hidden; flex: 1; min-width: 120px; }
+  .meter div { height: 100%; width: 0; background: var(--ok); transition: width 60ms linear; }
+  #clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .clip { display: flex; }
+  .clip .go { flex: 1; min-width: 0; min-height: 64px; font-weight: 600; text-align: left; overflow-wrap: anywhere; border-radius: 8px 0 0 8px; }
+  .clip .more { padding: 0 10px; border-left: 0; border-radius: 0 8px 8px 0; color: var(--muted); }
+  #library { transition: border-color .15s; }
+  #library.ready { border: 1px dashed var(--accent); }
+  #library.over { border: 1px dashed var(--accent); background: #1c2633; }
+  #recdrag { padding: 10px 12px; margin-bottom: 12px; border: 1px dashed var(--muted); border-radius: 8px; cursor: grab; user-select: none; }
+  #recdrag:active { cursor: grabbing; }
+  dialog { width: min(440px, 92vw); background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h2 { font-size: 17px; margin: 0 0 14px; }
+  dialog label { display: block; color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+  dialog input[type=text], dialog input[type=password], dialog audio { display: block; width: 100%; margin-bottom: 12px; }
+  #dcopy { margin-bottom: 12px; }
+  #dsave { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #ddelete { margin-left: auto; color: #ff8a8d; }
+  .clip .key { float: right; color: var(--muted); font-weight: 400; font-size: 12px; }
+  .clip.partial button { border-style: dashed; }
+  #rec.on { background: var(--live); border-color: #ff8a8d; color: #fff; }
+  #recdone { margin-top: 12px; }
+  #recplay { display: block; width: 100%; margin-bottom: 12px; }
+  #saytext { display: block; width: 100%; min-height: 84px; resize: vertical; }
+  #sayopts { gap: 8px 18px; margin: 10px 0 12px; }
+  #sayopts input { width: 18px; height: 18px; accent-color: var(--accent); }
+  #saycount { margin-left: auto; font-variant-numeric: tabular-nums; }
+  #saysend { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #sayplay { display: block; width: 100%; margin-top: 12px; }
+  #sayinfo { display: block; margin-top: 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  input[type=text], input[type=password], input[type=file], textarea { font: inherit; color: var(--text); background: #0f1317; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; max-width: 380px; }
+  .toast { background: #222a34; border: 1px solid var(--line); border-left: 4px solid var(--accent); padding: 10px 12px; border-radius: 8px; font-size: 14px; }
+  .toast.err { border-left-color: var(--live); }
+  .toast.ok { border-left-color: var(--ok); }
+  label.inline { display: flex; align-items: center; gap: 6px; }
+  [hidden] { display: none !important; }
+  header .right { margin-left: auto; display: flex; gap: 8px; }
+  body.guest .adm { display: none !important; }
+  body.guest .clip .go { border-radius: 8px; }
+  #welcome { border-color: var(--accent); }
+  #welcome p { margin: 0; }
+  #gdlg .big { width: 100%; font-weight: 700; min-height: 52px; margin-bottom: 14px; }
+  #gdlg .big.lock { background: var(--live); border-color: #ff8a8d; color: #fff; }
+  #gdlg .big.free { background: #1d3a2a; border-color: #2b6a45; }
+  #gdlg fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 14px; padding: 10px 12px; }
+  #gdlg legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
+  #gdlg label.inline { color: var(--text); font-size: 15px; min-height: 32px; margin: 0; }
+  #gdlg input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  #gdlg select { font: inherit; color: var(--text); background: #0f1317; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  #gnew { color: #ff8a8d; }
+  #lerror { color: #ff8a8d; margin: 0 0 12px; }
+  #lsave { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #ptt { -webkit-user-select: none; -webkit-touch-callout: none; }
+  /* Touchgeräte: keine Tastatur- und Drag-and-drop-Hinweise */
+  @media (hover: none) {
+    .desk { display: none !important; }
+    button { min-height: 44px; }
+    input[type=range] { min-height: 32px; }
+    /* unter 16 px zoomt iOS beim Antippen hinein */
+    input[type=text], input[type=password], textarea { font-size: 16px; }
+    #sayopts label { min-height: 36px; }
+  }
+  @media (max-width: 760px) {
+    header { padding: calc(12px + env(safe-area-inset-top)) 16px 12px; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+    header h1 { flex: 1 1 100%; }
+    header .right { margin-left: 0; }
+    main { gap: 12px; padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
+    .stack { gap: 12px; }
+    #clips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .clip .more { min-width: 44px; }
+    #toasts { left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); max-width: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Schaltzentrale 3cDinDong Transalpin</h1>
+  <span class="hint desk">Leertaste halten = sprechen · 1–9 = Clip · Esc = Stopp</span>
+  <div class="right">
+    <button id="adminbtn" class="adm" hidden>Gäste-Zugang</button>
+    <button id="logout" hidden>Abmelden</button>
+  </div>
+</header>
+
+<main>
+  <section>
+    <h2>Standorte</h2>
+    <div id="sites"></div>
+    <div class="row adm" style="margin-top:10px">
+      <button id="all">Alle</button>
+      <button id="none">Keine</button>
+    </div>
+  </section>
+
+  <div class="stack">
+    <section id="welcome" hidden>
+      <h2>Willkommen</h2>
+      <p id="welcometext"></p>
+    </section>
+
+    <section id="nomic" hidden>
+      <h2>Sprechen und Aufnehmen</h2>
+      <span class="muted">Das Mikrofon geben Browser nur auf verschlüsselten Seiten (https) frei. Ansagen aus der Bibliothek funktionieren auch hier.</span>
+    </section>
+
+    <section id="livebox">
+      <h2>Live sprechen</h2>
+      <button id="ptt">Gedrückt halten zum Sprechen<small class="desk">oder Leertaste halten</small></button>
+      <div class="row" style="margin-top:12px">
+        <label class="inline"><input type="checkbox" id="latch"> Einrasten (Klick = an/aus)</label>
+        <span class="muted">Mikrofon</span>
+        <input type="range" id="gain" min="0" max="300" value="100" style="width:120px">
+        <div class="meter"><div id="level"></div></div>
+      </div>
+    </section>
+
+    <section id="recbox">
+      <h2>Sprachnachricht</h2>
+      <div class="row">
+        <button id="rec">● Aufnehmen</button>
+        <span id="recinfo" class="muted" role="status">Aufnehmen, anhören, dann senden.</span>
+      </div>
+      <div id="recdone" hidden>
+        <audio id="recplay" controls></audio>
+        <div id="recdrag" class="desk adm" draggable="true">⠿ Diese Aufnahme in die Bibliothek ziehen</div>
+        <div class="row">
+          <button id="recsend">An ausgewählte Standorte senden</button>
+          <button id="reclib" class="adm">In Bibliothek speichern</button>
+          <button id="recsave">Als Datei speichern</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="saybox">
+      <h2>Text sprechen</h2>
+      <textarea id="saytext" maxlength="400" rows="3" aria-label="Text der Ansage" placeholder="Text eingeben, der gesprochen werden soll"></textarea>
+      <div class="row" id="sayopts">
+        <label class="inline"><input type="radio" name="voice" value="frau" checked> Frauenstimme</label>
+        <label class="inline"><input type="radio" name="voice" value="mann"> Männerstimme</label>
+        <label class="inline"><input type="checkbox" id="saychime" checked> Mit Gong</label>
+        <span id="saycount" class="muted"></span>
+      </div>
+      <div class="row">
+        <button id="saysend">Durchsagen</button>
+        <button id="sayhear" class="adm">Hier anhören</button>
+        <button id="saylib" class="adm">In Bibliothek speichern</button>
+      </div>
+      <span id="sayinfo" class="muted" role="status"></span>
+      <audio id="sayplay" controls hidden></audio>
+    </section>
+
+    <section id="library">
+      <h2>Bibliothek: Töne und Ansagen</h2>
+      <div id="clips"><span class="muted">Keine Standorte erreichbar.</span></div>
+      <div class="row" style="margin-top:12px">
+        <button id="stop">■ Stopp</button>
+        <button id="addfile" class="adm">+ Audiodatei hinzufügen</button>
+        <input type="file" id="file" accept="audio/*" multiple hidden>
+        <span class="muted adm"><span class="desk">Aufnahmen und Audiodateien könnt ihr auch hierher ziehen. </span>Gestrichelt: nicht an allen ausgewählten Standorten vorhanden.</span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<dialog id="clipdlg">
+  <form id="dform">
+    <h2 id="dtitle"></h2>
+    <label for="dname">Name</label>
+    <input type="text" id="dname" maxlength="40" autocomplete="off">
+    <audio id="dplay" controls></audio>
+    <p id="dinfo" class="muted"></p>
+    <button type="button" id="dcopy"></button>
+    <div class="row">
+      <button type="submit" id="dsave">Speichern</button>
+      <button type="button" id="dcancel">Schliessen</button>
+      <button type="button" id="ddelete">Löschen</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="logindlg">
+  <form id="lform">
+    <h2>Anmelden</h2>
+    <label for="ltoken">Token</label>
+    <input type="password" id="ltoken" autocomplete="current-password" autocapitalize="off" required>
+    <p id="lerror" role="alert"></p>
+    <button type="submit" id="lsave">Anmelden</button>
+  </form>
+</dialog>
+
+<dialog id="gdlg">
+  <h2>Gäste-Zugang</h2>
+  <p id="gstate" class="muted" role="status" style="margin:0 0 12px"></p>
+  <button type="button" id="gtoggle" class="big"></button>
+  <fieldset>
+    <legend>Gäste dürfen</legend>
+    <label class="inline"><input type="checkbox" data-flag="play"> Töne abspielen</label>
+    <label class="inline"><input type="checkbox" data-flag="speak"> Text sprechen lassen</label>
+    <label class="inline"><input type="checkbox" data-flag="voice"> Live sprechen und Sprachnachrichten</label>
+    <label class="inline" style="margin-top:8px">Pause nach jedem Ton
+      <select id="gcool"><option value="0">keine</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
+  </fieldset>
+  <label for="glink">Link zum Teilen (meldet Gäste automatisch an)</label>
+  <input type="text" id="glink" readonly>
+  <div class="row" style="margin-bottom:14px">
+    <button type="button" id="gcopy">Link kopieren</button>
+    <button type="button" id="gshare">Teilen …</button>
+  </div>
+  <div class="row">
+    <button type="button" id="gnew">Neues Token machen</button>
+    <button type="button" id="gclose" style="margin-left:auto">Schliessen</button>
+  </div>
+</dialog>
+
+<div id="toasts"></div>
+
+<script src="config.js"></script>
+<script>
+"use strict";
+const CFG = window.INTERCOM_CONFIG || { sites: [] };
+const TARGET_RATE = 16000;
+const $ = (id) => document.getElementById(id);
+
+const savedSel = JSON.parse(localStorage.getItem("intercom.sel") || "{}");
+const sites = (CFG.sites || []).map((s, i) => ({
+  ...s,
+  key: s.url,
+  url: s.url.replace(/\/+$/, ""),
+  token: s.token ?? CFG.token ?? (CFG.app && localStorage.getItem("intercom.token")) ?? "",
+  selected: savedSel[s.url] ?? true,
+  online: false,
+  info: null,
+}));
+
+// ---------- Hilfsfunktionen ----------
+function toast(msg, kind = "") {
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  el.textContent = msg;
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), kind === "err" ? 7000 : 3500);
+}
+
+// Vom Pi ausgelieferte App: Token als Header statt in der Adresse, damit er nicht in Proxy-Logs steht
+const byHeader = (site) => CFG.app && !!site.token;
+const authHeaders = (site) => (byHeader(site) ? { "X-Token": site.token } : {});
+
+function apiUrl(site, path) {
+  const u = new URL(site.url + path);
+  if (site.token && !byHeader(site)) u.searchParams.set("token", site.token);
+  return u;
+}
+
+async function api(site, path, opts = {}) {
+  const res = await fetch(apiUrl(site, path), { signal: AbortSignal.timeout(opts.timeout || 4000), ...opts,
+    headers: { ...opts.headers, ...authHeaders(site) } });
+  let body = {};
+  try { body = await res.json(); } catch {}
+  if (!res.ok) throw Object.assign(new Error(body.error || `HTTP ${res.status}`), { status: res.status });
+  return body;
+}
+
+const selected = () => sites.filter((s) => s.selected);
+const targets = () => selected().filter((s) => s.online);
+
+function saveSel() {
+  localStorage.setItem("intercom.sel", JSON.stringify(Object.fromEntries(sites.map((s) => [s.key, s.selected]))));
+}
+
+async function forTargets(label, fn, list = targets()) {
+  if (!list.length) { toast("Kein ausgewählter Standort erreichbar.", "err"); return 0; }
+  const results = await Promise.allSettled(list.map(fn));
+  const failed = results.map((r, i) => [r, list[i]]).filter(([r]) => r.status === "rejected");
+  failed.forEach(([r, s]) => toast(`${s.name}: ${r.reason.message}`, "err"));
+  if (failed.length < list.length) toast(`${label}: ${list.length - failed.length} von ${list.length} Standorten`, "ok");
+  poll();
+  return list.length - failed.length;
+}
+
+// ---------- Standorte ----------
+// Die Zeilen werden einmal gebaut und danach nur aktualisiert, damit ein
+// Regler beim Ziehen nicht durch die laufende Statusabfrage ersetzt wird.
+function buildSites() {
+  const box = $("sites");
+  if (!sites.length) { box.innerHTML = '<p class="muted">Keine Standorte in config.js eingetragen.</p>'; return; }
+  for (const s of sites) {
+    const row = document.createElement("div");
+    row.className = "site";
+    row.innerHTML = `<label><input type="checkbox"><span class="dot"></span>
+      <span><div class="name"></div><div class="sub"></div></span></label>
+      <div class="vol"><span>Lautstärke</span><input type="range" min="0" max="100" step="5"><output></output></div>`;
+    s.el = { row };
+    for (const [k, sel] of [["check", "input[type=checkbox]"], ["dot", ".dot"], ["sub", ".sub"],
+                            ["vol", ".vol"], ["range", "input[type=range]"], ["out", "output"]])
+      s.el[k] = row.querySelector(sel);
+    row.querySelector(".name").textContent = s.name;
+    s.el.range.setAttribute("aria-label", `Lautstärke ${s.name}`);
+    s.el.check.addEventListener("change", (e) => {
+      s.selected = e.target.checked; saveSel(); renderSites(); renderClips();
+    });
+    s.el.range.addEventListener("input", () => { showVolume(s, s.el.range.value); sendVolume(s); });
+    box.appendChild(row);
+  }
+}
+
+function showVolume(s, level) { s.el.out.textContent = Number(level) === 0 ? "stumm" : level + " %"; }
+
+// Immer nur eine Anfrage pro Standort; am Schluss gilt die letzte Reglerstellung.
+async function sendVolume(s) {
+  s.volDirty = true;
+  if (s.volBusy) return;
+  s.volBusy = true;
+  while (s.volDirty) {
+    s.volDirty = false;
+    try {
+      const r = await api(s, `/volume?level=${s.el.range.value}`, { method: "POST" });
+      if (s.info) s.info.volume = r.level;
+    } catch (e) { toast(`${s.name}: Lautstärke nicht geändert (${e.message})`, "err"); }
+  }
+  s.volBusy = false;
+  s.volChanged = Date.now();
+  renderSites();
+}
+
+function renderSites() {
+  for (const s of sites) {
+    const isLive = talk && talk.conns.some((c) => c.site === s && c.state === "open");
+    let sub = "nicht erreichbar";
+    if (s.online) {
+      sub = "bereit";
+      if (s.info.talking) sub = "live";
+      else if (s.info.playing) sub = "spielt " + ({ message: "Sprachnachricht", speech: "Textansage" }[s.info.playing] || s.info.playing.replace(/^clip:/, ""));
+    }
+    s.el.row.classList.toggle("sel", s.selected);
+    s.el.check.checked = s.selected;
+    s.el.dot.className = "dot " + (isLive || (s.online && s.info.talking) ? "live" : s.online ? "on" : "");
+    s.el.sub.textContent = sub;
+    const vol = s.online ? s.info.volume : null;
+    s.el.vol.hidden = vol == null;
+    if (vol != null && !s.volBusy) { s.el.range.value = vol; showVolume(s, vol); }
+  }
+}
+
+$("all").onclick = () => { sites.forEach((s) => (s.selected = true)); saveSel(); renderSites(); renderClips(); };
+$("none").onclick = () => { sites.forEach((s) => (s.selected = false)); saveSel(); renderSites(); renderClips(); };
+
+// ---------- Rolle: Admin oder Gast ----------
+// Der Server prüft die Rechte selbst. Hier wird nur ausgeblendet, was ohnehin nicht geht.
+let guestMode = false;
+function applyRole(info) {
+  const can = info.can || { play: true, speak: true, voice: true };
+  const mic = !!navigator.mediaDevices?.getUserMedia;
+  guestMode = info.role === "guest";
+  document.body.classList.toggle("guest", guestMode);
+  $("adminbtn").hidden = info.role !== "admin";
+  $("nomic").hidden = mic || !can.voice;
+  if (!can.voice) { if (rec) stopRec(); endTalk(); }
+  $("livebox").hidden = $("recbox").hidden = !mic || !can.voice;
+  $("saybox").hidden = !can.speak;
+  $("library").hidden = !can.play;
+  $("welcome").hidden = !guestMode;
+  const what = [can.play && "einen Ton antippen", can.speak && "einen Text sprechen lassen", can.voice && "live sprechen"].filter(Boolean);
+  $("welcometext").textContent = what.length
+    ? `Hier bedienst du ein echtes Horn. Du kannst ${what.join(" oder ")}. Nach jedem Ton gibt es eine kurze Pause, damit alle drankommen.`
+    : "Gerade ist für Gäste nichts freigegeben. Schau später wieder vorbei.";
+}
+
+// Teilen-Link: Der Token steht hinter dem #, Browser senden diesen Teil nicht an den Server.
+let linkToken = "";
+function readLink() {
+  const m = /^#t=([A-Za-z0-9_-]{8,64})$/.exec(location.hash);
+  if (!m) return;
+  linkToken = m[1];
+  history.replaceState(null, "", location.pathname);
+  // Eine bestehende Anmeldung (z. B. Admin) bleibt. Der Link gilt erst, wenn sie abgelehnt wird.
+  if (sites.every((s) => !s.token)) useLink();
+}
+function useLink() {
+  sites.forEach((s) => (s.token = linkToken));
+  localStorage.setItem("intercom.token", linkToken);
+  linkToken = "";
+}
+
+let polling = false;
+async function poll() {
+  if (polling || (CFG.app && document.hidden) || $("logindlg").open) return;
+  polling = true;
+  await Promise.all(sites.map(async (s) => {
+    const started = Date.now();
+    try {
+      const info = await api(s, "/", { timeout: 3000 });
+      // Antwort von vor einer Regleränderung: alte Lautstärke nicht übernehmen
+      if (s.info && (s.volBusy || s.volChanged > started)) info.volume = s.info.volume;
+      s.info = info; s.online = true;
+      if (CFG.app) applyRole(info);
+      if (CFG.app && info.name !== s.name) {
+        s.name = info.name;
+        s.el.row.querySelector(".name").textContent = s.name;
+        s.el.range.setAttribute("aria-label", `Lautstärke ${s.name}`);
+      }
+    }
+    catch (e) {
+      s.online = false; s.info = null;
+      if (CFG.app && e.status === 401) {
+        if (linkToken) { useLink(); setTimeout(poll); }
+        else askLogin(s.token ? e.message + "." : "");
+      }
+    }
+  }));
+  polling = false;
+  renderSites();
+  renderClips();
+}
+
+// ---------- Anmeldung (nur in der vom Pi ausgelieferten App) ----------
+function askLogin(message = "") {
+  if ($("logindlg").open) return;
+  $("ltoken").value = "";
+  $("lerror").textContent = message;
+  $("logindlg").showModal();
+}
+$("logindlg").addEventListener("cancel", (e) => e.preventDefault());
+$("lform").onsubmit = async (e) => {
+  e.preventDefault();
+  const token = $("ltoken").value.trim();
+  $("lsave").disabled = true;
+  try {
+    await api({ ...sites[0], token }, "/");
+    sites.forEach((s) => (s.token = token));
+    localStorage.setItem("intercom.token", token);
+    $("logindlg").close();
+    poll();
+  } catch (x) {
+    $("lerror").textContent = x.status === 401 ? x.message + "." : "Der Lautsprecher ist nicht erreichbar.";
+  }
+  $("lsave").disabled = false;
+};
+$("logout").onclick = () => {
+  localStorage.removeItem("intercom.token");
+  location.reload();
+};
+
+// ---------- Admin: Gäste-Zugang ----------
+let gdata = null;
+function showGuest(d) {
+  gdata = d;
+  const link = `${new URL(".", location.href).href}#t=${d.token}`;
+  $("gstate").textContent = (d.enabled ? "Freigegeben. " : "Gesperrt: Gäste kommen nicht hinein. ")
+    + `Ausgelöst mit diesem Token: ${d.uses}`;
+  $("gtoggle").textContent = d.enabled ? "Gäste jetzt sperren" : "Für Gäste freigeben";
+  $("gtoggle").className = "big " + (d.enabled ? "lock" : "free");
+  document.querySelectorAll("#gdlg [data-flag]").forEach((c) => (c.checked = d[c.dataset.flag]));
+  $("gcool").value = String(d.cooldown);
+  $("glink").value = link;
+}
+async function guestApi(path, body) {
+  try {
+    showGuest(await api(sites[0], path, body ? postJson(body) : {}));
+    return true;
+  } catch (e) {
+    toast("Gäste-Zugang: " + e.message, "err");
+    if (gdata) showGuest(gdata);
+    return false;
+  }
+}
+$("adminbtn").onclick = async () => { if (await guestApi("/admin/guest")) $("gdlg").showModal(); };
+$("gclose").onclick = () => $("gdlg").close();
+$("gtoggle").onclick = () => guestApi("/admin/guest", { enabled: !gdata.enabled });
+document.querySelectorAll("#gdlg [data-flag]").forEach((c) =>
+  c.addEventListener("change", () => guestApi("/admin/guest", { [c.dataset.flag]: c.checked })));
+$("gcool").onchange = () => guestApi("/admin/guest", { cooldown: Number($("gcool").value) });
+$("gnew").onclick = async () => {
+  if (!confirm("Neues Token machen? Der bisherige Link funktioniert dann sofort nicht mehr.")) return;
+  if (await guestApi("/admin/guest/new", {})) toast("Neues Token ist aktiv. Bitte den neuen Link teilen.", "ok");
+};
+$("gcopy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("glink").value); toast("Link kopiert", "ok"); }
+  catch { $("glink").select(); toast("Bitte den markierten Link von Hand kopieren.", "err"); }
+};
+$("gshare").hidden = !navigator.share;
+$("gshare").onclick = () => navigator.share({ title: "Horn", text: "Probier unser Horn aus:", url: $("glink").value }).catch(() => {});
+
+// ---------- Clips ----------
+let clipOrder = [];
+function renderClips() {
+  const list = targets();
+  const counts = new Map();
+  for (const s of list) for (const c of s.info.clips) counts.set(c, (counts.get(c) || 0) + 1);
+  const names = [...counts.keys()];
+  const sig = JSON.stringify([names, names.map((n) => counts.get(n) === list.length)]);
+  if (sig === renderClips.sig) return;
+  renderClips.sig = sig;
+  clipOrder = names;
+  const box = $("clips");
+  if (!names.length) {
+    box.innerHTML = `<span class="muted">${list.length ? "Keine Clips vorhanden." : "Kein ausgewählter Standort erreichbar."}</span>`;
+    return;
+  }
+  box.innerHTML = "";
+  names.forEach((n, i) => {
+    const tile = document.createElement("div");
+    tile.className = "clip" + (counts.get(n) < list.length ? " partial" : "");
+    const b = document.createElement("button");
+    b.className = "go";
+    b.textContent = pretty(n);
+    if (i < 9) { const k = document.createElement("span"); k.className = "key desk"; k.textContent = i + 1; b.prepend(k); }
+    b.onclick = () => playClip(n);
+    const more = document.createElement("button");
+    more.className = "more adm";
+    more.textContent = "⋯";
+    more.setAttribute("aria-label", `${pretty(n)} bearbeiten`);
+    more.onclick = () => openClip({ clip: n });
+    tile.append(b, more);
+    box.appendChild(tile);
+  });
+}
+
+function playClip(name) {
+  return forTargets(`„${pretty(name)}“ abgespielt`, (s) => {
+    if (!s.info.clips.includes(name)) return Promise.reject(new Error(`„${pretty(name)}“ fehlt hier`));
+    return api(s, `/play?clip=${encodeURIComponent(name)}`, { method: "POST" });
+  });
+}
+
+$("stop").onclick = () => forTargets("Gestoppt", (s) => api(s, "/stop", { method: "POST" }));
+
+// ---------- Bibliothek ----------
+// Aus freiem Text einen erlaubten Clip-Namen machen: "Bitte zurück!" -> "Bitte_zurueck"
+function clipName(text) {
+  const map = { "ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss" };
+  return text.normalize("NFC").replace(/[äöüÄÖÜß]/g, (c) => map[c])
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
+}
+const pretty = (name) => name.replace(/_+/g, " ");
+const withClip = (name) => targets().filter((s) => s.info.clips.includes(name));
+
+function nextName() {
+  const used = sites.flatMap((s) => s.info?.clips || []).map((c) => /^Ansage_(\d+)$/.exec(c)).filter(Boolean).map((m) => +m[1]);
+  return "Ansage " + (Math.max(0, ...used) + 1);
+}
+
+function putClip(list, name, blob) {
+  return forTargets(`„${pretty(name)}“ gespeichert`, (s) =>
+    api(s, `/clips/${name}`, { method: "PUT", body: blob, headers: { "Content-Type": "audio/wav" }, timeout: 60000 }), list);
+}
+
+// Beliebige Audiodatei (WAV, MP3, M4A ...) in das Format des Pi umwandeln
+async function toWav(file) {
+  const audioBuf = await new OfflineAudioContext(1, 1, TARGET_RATE).decodeAudioData(await file.arrayBuffer());
+  const chans = Array.from({ length: audioBuf.numberOfChannels }, (_, c) => audioBuf.getChannelData(c));
+  const pcm = new Int16Array(audioBuf.length);
+  for (let i = 0; i < pcm.length; i++) {
+    let v = 0;
+    for (const c of chans) v += c[i];
+    v = Math.max(-1, Math.min(1, v / chans.length));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  return wavBlob([pcm.buffer], pcm.length);
+}
+
+async function addFiles(files) {
+  for (const f of files) {
+    const name = clipName(f.name.replace(/\.[^.]+$/, "")) || clipName(nextName());
+    if (withClip(name).length && !confirm(`„${pretty(name)}“ gibt es schon. Ersetzen?`)) continue;
+    let wav;
+    try { wav = await toWav(f); }
+    catch { toast(`${f.name}: keine lesbare Audiodatei.`, "err"); continue; }
+    if (await putClip(targets(), name, wav)) await poll();
+  }
+}
+
+let edit = null;   // offener Dialog: { clip } für einen vorhandenen, { blob } für einen neuen
+let editUrl = null;
+
+async function openClip(e) {
+  if (!targets().length) return toast("Kein ausgewählter Standort erreichbar.", "err");
+  edit = e;
+  const isNew = !!e.blob, list = isNew ? targets() : withClip(e.clip);
+  const missing = isNew ? [] : targets().filter((s) => !list.includes(s));
+  const isChime = !isNew && list.some((s) => s.info.chime === e.clip);
+  $("dtitle").textContent = isNew ? "In Bibliothek speichern" : "Ansage bearbeiten";
+  $("dname").value = isNew ? e.name || nextName() : pretty(e.clip);
+  $("dname").disabled = isChime;
+  $("dinfo").textContent = (isNew ? "Speichern auf: " : "Vorhanden auf: ") + list.map((s) => s.name).join(", ")
+    + (isChime ? ". Dieser Gong läuft vor jeder Durchsage und kann nicht umbenannt oder gelöscht werden." : "");
+  $("ddelete").hidden = isNew || isChime;
+  $("dsave").hidden = isChime;
+  $("dcopy").hidden = !missing.length;
+  $("dcopy").textContent = "Auch speichern auf: " + missing.map((s) => s.name).join(", ");
+  $("dplay").removeAttribute("src");
+  $("clipdlg").showModal();
+  if (!isChime) $("dname").select();
+  try {
+    if (!isNew) e.audio = await fetchClip(list, e.clip);
+    if (edit !== e) return;
+    editUrl = URL.createObjectURL(e.blob || e.audio);
+    $("dplay").src = editUrl;
+  } catch (x) { toast("Anhören nicht möglich: " + x.message, "err"); }
+}
+
+async function fetchClip(list, name) {
+  const s = list.find((x) => x.info.library);
+  if (!s) throw new Error("Der Pi braucht zuerst das Update (pi-einrichten.sh)");
+  const res = await fetch(apiUrl(s, `/clips/${name}`), { signal: AbortSignal.timeout(30000), headers: authHeaders(s) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.blob();
+}
+
+$("clipdlg").addEventListener("close", () => {
+  $("dplay").pause();
+  if (editUrl) URL.revokeObjectURL(editUrl);
+  editUrl = edit = null;
+});
+$("dcancel").onclick = () => $("clipdlg").close();
+
+$("dform").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const e = edit, name = clipName($("dname").value);
+  if (!name) return toast("Bitte einen Namen eingeben.", "err");
+  if (!e.blob && name === e.clip) return $("clipdlg").close();
+  if (e.blob) {
+    if (withClip(name).length && !confirm(`„${pretty(name)}“ gibt es schon. Ersetzen?`)) return;
+    $("clipdlg").close();
+    const ok = await putClip(targets(), name, e.blob);
+    if (ok && recording && recording.blob === e.blob) $("recinfo").textContent = `In der Bibliothek als „${pretty(name)}“`;
+  } else {
+    const list = withClip(e.clip);
+    if (!list.every((s) => s.info.library)) return toast("Umbenennen: Der Pi braucht zuerst das Update (pi-einrichten.sh)", "err");
+    if (withClip(name).length) return toast(`„${pretty(name)}“ gibt es schon.`, "err");
+    $("clipdlg").close();
+    await forTargets("Umbenannt", (s) => api(s, `/clips/${e.clip}/rename?to=${name}`, { method: "POST" }), list);
+  }
+};
+$("ddelete").onclick = async () => {
+  const { clip } = edit, list = withClip(clip);
+  if (!confirm(`„${pretty(clip)}“ endgültig löschen auf: ${list.map((s) => s.name).join(", ")}?`)) return;
+  $("clipdlg").close();
+  await forTargets("Gelöscht", (s) => api(s, `/clips/${clip}`, { method: "DELETE" }), list);
+};
+$("dcopy").onclick = async () => {
+  const e = edit, missing = targets().filter((s) => !s.info.clips.includes(e.clip));
+  if (!e.audio) return toast("Die Ansage ist noch nicht geladen.", "err");
+  $("clipdlg").close();
+  await putClip(missing, e.clip, e.audio);
+};
+
+$("addfile").onclick = () => $("file").click();
+$("file").onchange = async () => { const f = [...$("file").files]; $("file").value = ""; await addFiles(f); };
+
+// Drag-and-drop: Aufnahme oder Audiodateien in die Bibliothek ziehen
+const REC_TYPE = "application/x-intercom-recording";
+const droppable = (e) => e.dataTransfer.types.includes(REC_TYPE) || e.dataTransfer.types.includes("Files");
+const lib = $("library");
+$("recdrag").addEventListener("dragstart", (e) => {
+  e.dataTransfer.setData(REC_TYPE, "1");
+  e.dataTransfer.effectAllowed = "copy";
+  lib.classList.add("ready");
+});
+$("recdrag").addEventListener("dragend", () => lib.classList.remove("ready", "over"));
+// Daneben abgelegte Dateien dürfen die Seite nicht ersetzen
+window.addEventListener("dragover", (e) => {
+  if (!droppable(e)) return;
+  e.preventDefault();
+  const over = lib.contains(e.target);
+  e.dataTransfer.dropEffect = over ? "copy" : "none";
+  lib.classList.toggle("over", over);
+});
+window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) lib.classList.remove("over"); });
+window.addEventListener("drop", (e) => {
+  if (!droppable(e)) return;
+  e.preventDefault();
+  lib.classList.remove("ready", "over");
+  if (!lib.contains(e.target) || guestMode) return;
+  if (e.dataTransfer.types.includes(REC_TYPE)) { if (recording) openClip({ blob: recording.blob }); }
+  else addFiles([...e.dataTransfer.files]);
+});
+
+// ---------- Mikrofon ----------
+const WORKLET = `
+class Pcm16Capture extends AudioWorkletProcessor {
+  constructor(o) {
+    super();
+    this.ratio = sampleRate / o.processorOptions.targetRate;
+    this.pos = 0; this.last = 0;
+    this.frame = new Int16Array(640); this.n = 0;   // 40 ms
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    const len = ch.length;
+    let pos = this.pos;
+    while (pos <= len - 1) {                        // lineares Resampling auf 16 kHz
+      const i = Math.floor(pos), f = pos - i;
+      const a = i < 0 ? this.last : ch[i];
+      const b = i + 1 < len ? ch[i + 1] : a;
+      let s = a + (b - a) * f;
+      s = s > 1 ? 1 : s < -1 ? -1 : s;
+      this.frame[this.n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      if (this.n === this.frame.length) {
+        this.port.postMessage(this.frame.buffer, [this.frame.buffer]);
+        this.frame = new Int16Array(640); this.n = 0;
+      }
+      pos += this.ratio;
+    }
+    this.pos = pos - len;
+    this.last = ch[len - 1];
+    return true;
+  }
+}
+registerProcessor("pcm16-capture", Pcm16Capture);`;
+
+let audio = null;
+function releaseAudio() {
+  if (!audio) return;
+  audio.track.stop();
+  audio.ctx.close();
+  audio = null;
+}
+async function initAudio() {
+  // Handys beenden das Mikrofon, z. B. bei einem Anruf: dann neu öffnen
+  if (audio && audio.track.readyState === "ended") releaseAudio();
+  if (audio) return audio;
+  if (!navigator.mediaDevices?.getUserMedia)
+    throw new Error("Der Browser erlaubt hier keinen Mikrofonzugriff (Seite über localhost oder als Datei öffnen).");
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(stream);
+  const gain = ctx.createGain();
+  gain.gain.value = $("gain").value / 100;
+  // Hochpass 400 Hz: Druckkammern spielen erst ab ca. 500 Hz; schont sie und verbessert die Verständlichkeit
+  const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 400;
+  // Tiefpass gegen Aliasing beim Heruntertakten auf 16 kHz
+  const lp1 = ctx.createBiquadFilter(); lp1.type = "lowpass"; lp1.frequency.value = 7000;
+  const lp2 = ctx.createBiquadFilter(); lp2.type = "lowpass"; lp2.frequency.value = 7000;
+  const analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+  await ctx.audioWorklet.addModule(url);
+  const node = new AudioWorkletNode(ctx, "pcm16-capture", { processorOptions: { targetRate: TARGET_RATE } });
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(gain).connect(hp).connect(lp1).connect(lp2).connect(node).connect(mute).connect(ctx.destination);
+  gain.connect(analyser);
+  node.port.onmessage = (e) => onFrame(e.data);
+  const own = (audio = { ctx, gain, analyser, track: stream.getAudioTracks()[0] });
+  const buf = new Float32Array(analyser.fftSize);
+  (function meter() {
+    if (audio !== own) return;
+    analyser.getFloatTimeDomainData(buf);
+    let peak = 0;
+    for (const v of buf) peak = Math.max(peak, Math.abs(v));
+    $("level").style.width = Math.min(100, peak * 100) + "%";
+    $("level").style.background = peak > 0.9 ? "var(--live)" : "var(--ok)";
+    requestAnimationFrame(meter);
+  })();
+  return own;
+}
+$("gain").oninput = () => { if (audio) audio.gain.gain.value = $("gain").value / 100; };
+
+// ---------- Sprechen ----------
+let talk = null;   // { conns: [{site, ws, state, queue}], released }
+
+function wsUrl(site) {
+  const u = apiUrl(site, "/talk");
+  if (byHeader(site)) u.searchParams.set("token", site.token);  // WebSockets können keine Header senden
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  return u;
+}
+
+function onFrame(buf) {
+  if (rec) recFrame(buf);
+  if (!talk) return;
+  for (const c of talk.conns) {
+    if (c.state === "open") c.ws.send(buf);
+    else if (c.state === "connecting" && c.queue.length < 100) c.queue.push(buf);
+  }
+}
+
+function updatePtt() {
+  const b = $("ptt");
+  b.classList.remove("live", "connecting");
+  if (!talk) { b.innerHTML = "Gedrückt halten zum Sprechen<small class='desk'>oder Leertaste halten</small>"; return; }
+  const open = talk.conns.filter((c) => c.state === "open").map((c) => c.site.name);
+  if (open.length) {
+    b.classList.add("live");
+    b.innerHTML = "LIVE<small></small>";
+    b.querySelector("small").textContent = open.join(", ");
+  } else {
+    b.classList.add("connecting");
+    b.innerHTML = "Verbinde …<small></small>";
+  }
+}
+
+async function startTalk() {
+  if (talk) return;
+  if (rec) { toast("Zuerst die Aufnahme beenden.", "err"); return; }
+  const list = targets();
+  if (!list.length) { toast("Kein ausgewählter Standort erreichbar.", "err"); return; }
+  const t = (talk = { conns: [], released: false });
+  updatePtt();
+  try {
+    const a = await initAudio();
+    await a.ctx.resume();
+  } catch (e) {
+    toast("Mikrofon nicht verfügbar: " + e.message, "err");
+    if (talk === t) talk = null;
+    updatePtt();
+    return;
+  }
+  if (t.released) return;
+  for (const site of list) {
+    const c = { site, state: "connecting", queue: [], ws: new WebSocket(wsUrl(site)) };
+    c.ws.binaryType = "arraybuffer";
+    c.ws.onopen = () => {
+      c.state = "open";
+      c.queue.forEach((q) => c.ws.send(q));
+      c.queue = [];
+      updatePtt(); renderSites();
+    };
+    c.ws.onclose = (e) => {
+      const was = c.state;
+      c.state = "closed";
+      if (e.code >= 4400 && e.reason && e.code !== 4409) toast(`${site.name}: ${e.reason}`, "err");
+      else if (e.code === 4409) toast(`${site.name}: Es spricht bereits jemand.`, "err");
+      else if (was === "connecting" && !t.released) toast(`${site.name}: Verbindung fehlgeschlagen.`, "err");
+      else if (was === "open" && !t.released) toast(`${site.name}: Verbindung abgebrochen.`, "err");
+      updatePtt(); renderSites();
+    };
+    t.conns.push(c);
+  }
+}
+
+function endTalk() {
+  const t = talk;
+  if (!t || t.released) return;
+  t.released = true;
+  // 250 ms weiter senden, damit das letzte Wort nicht abgeschnitten wird
+  setTimeout(() => {
+    t.conns.forEach((c) => { if (c.state !== "closed") c.ws.close(1000); });
+    if (talk === t) talk = null;
+    updatePtt(); renderSites();
+    setTimeout(poll, 500);
+  }, 250);
+}
+
+// ---------- Sprachnachricht ----------
+const recMax = () => (guestMode ? 30 : 120);
+let rec = null;        // laufende Aufnahme: { frames, samples }
+let recording = null;  // letzte fertige Aufnahme: { blob, url, name }
+
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function wavBlob(frames, samples) {
+  const h = new DataView(new ArrayBuffer(44));
+  const text = (pos, t) => [...t].forEach((c, i) => h.setUint8(pos + i, c.charCodeAt(0)));
+  text(0, "RIFF"); h.setUint32(4, 36 + samples * 2, true); text(8, "WAVEfmt ");
+  h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+  h.setUint32(24, TARGET_RATE, true); h.setUint32(28, TARGET_RATE * 2, true);
+  h.setUint16(32, 2, true); h.setUint16(34, 16, true);
+  text(36, "data"); h.setUint32(40, samples * 2, true);
+  return new Blob([h.buffer, ...frames], { type: "audio/wav" });
+}
+
+function recFrame(buf) {
+  rec.frames.push(buf);
+  rec.samples += buf.byteLength / 2;
+  const s = rec.samples / TARGET_RATE;
+  $("recinfo").textContent = `Aufnahme läuft … ${mmss(s)} (max. ${mmss(recMax())})`;
+  if (s >= recMax()) stopRec();
+}
+
+async function startRec() {
+  if (talk) return toast("Zuerst die Live-Durchsage beenden.", "err");
+  $("recplay").pause();
+  $("rec").disabled = true;
+  try {
+    const a = await initAudio();
+    await a.ctx.resume();
+    if (talk) throw new Error("Live-Durchsage läuft");
+    rec = { frames: [], samples: 0 };
+    $("rec").classList.add("on");
+    $("rec").textContent = "■ Aufnahme beenden";
+  } catch (e) {
+    toast("Aufnahme nicht möglich: " + e.message, "err");
+  }
+  $("rec").disabled = false;
+}
+
+function stopRec() {
+  const r = rec;
+  rec = null;
+  $("rec").classList.remove("on");
+  $("rec").textContent = recording || r.samples ? "● Neu aufnehmen" : "● Aufnehmen";
+  if (!r.samples) { $("recinfo").textContent = "Nichts aufgenommen."; return; }
+  if (recording) URL.revokeObjectURL(recording.url);
+  const blob = wavBlob(r.frames, r.samples);
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  const name = `nachricht_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.wav`;
+  recording = { blob, url: URL.createObjectURL(blob), name };
+  $("recplay").src = recording.url;
+  $("recinfo").textContent = `Letzte Aufnahme: ${mmss(r.samples / TARGET_RATE)}, noch nicht gesendet`;
+  $("recdone").hidden = false;
+}
+
+$("rec").onclick = () => (rec ? stopRec() : startRec());
+
+$("recsend").onclick = async () => {
+  if (rec) return toast("Zuerst die Aufnahme beenden.", "err");
+  $("recplay").pause();
+  $("recsend").disabled = true;
+  const sent = recording;
+  let ok = 0;
+  await forTargets("Sprachnachricht gesendet", async (s) => {
+    if (!s.info.message) throw new Error("Der Pi braucht zuerst das Update (pi-einrichten.sh)");
+    await api(s, "/message", { method: "POST", body: sent.blob, headers: { "Content-Type": "audio/wav" }, timeout: 60000 });
+    ok++;
+  });
+  if (ok && recording === sent && !rec) $("recinfo").textContent = $("recinfo").textContent.replace("noch nicht gesendet", "gesendet");
+  $("recsend").disabled = false;
+};
+
+$("reclib").onclick = () => openClip({ blob: recording.blob });
+
+$("recsave").onclick = () => {
+  const a = document.createElement("a");
+  a.href = recording.url;
+  a.download = recording.name;
+  a.click();
+};
+
+// ---------- Text sprechen ----------
+// Der Pi rechnet die Sprache selbst. Zum Anhören und Speichern kommt sie als WAV zurück.
+const saved = JSON.parse(localStorage.getItem("intercom.say") || "{}");
+if (saved.voice === "mann") document.querySelector("input[name=voice][value=mann]").checked = true;
+if (saved.chime === false) $("saychime").checked = false;
+let spoken = null;   // zuletzt geholte Ansage: { key, blob, url }
+
+const sayArgs = () => ({ text: $("saytext").value.trim(), voice: document.querySelector("input[name=voice]:checked").value });
+const canSpeak = (s, voice) => s.info.tts?.includes(voice);
+const postJson = (body) => ({ method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
+
+function sayChanged() {
+  $("saycount").textContent = `${$("saytext").value.length} / ${$("saytext").maxLength}`;
+  if (spoken && spoken.key !== JSON.stringify(sayArgs())) {
+    $("sayplay").pause();
+    $("sayplay").hidden = true;
+  }
+}
+$("saytext").oninput = sayChanged;
+$("sayopts").addEventListener("change", () => {
+  localStorage.setItem("intercom.say", JSON.stringify({ voice: sayArgs().voice, chime: $("saychime").checked }));
+  sayChanged();
+});
+sayChanged();
+
+// Führt eine Aktion mit dem Text aus. Währenddessen sind die Knöpfe gesperrt.
+async function withText(info, fn) {
+  const args = sayArgs();
+  if (!args.text) { $("saytext").focus(); return toast("Bitte zuerst einen Text eingeben.", "err"); }
+  const buttons = ["saysend", "sayhear", "saylib"].map($);
+  buttons.forEach((b) => (b.disabled = true));
+  $("sayinfo").textContent = info;
+  try { await fn(args); }
+  catch (e) { toast(e.name === "TimeoutError" ? "Der Pi hat zu lange gebraucht." : e.message, "err"); }
+  $("sayinfo").textContent = "";
+  buttons.forEach((b) => (b.disabled = false));
+}
+
+async function fetchSpeech(args) {
+  const key = JSON.stringify(args);
+  if (spoken?.key === key) return spoken;
+  const list = targets();
+  if (!list.length) throw new Error("Kein ausgewählter Standort erreichbar.");
+  const s = list.find((x) => canSpeak(x, args.voice));
+  if (!s) throw new Error("Der Pi braucht zuerst das Update (pi-einrichten.sh)");
+  const opts = postJson(args);
+  const res = await fetch(apiUrl(s, "/tts"), { ...opts, signal: AbortSignal.timeout(130000), headers: { ...opts.headers, ...authHeaders(s) } });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+  const blob = await res.blob();
+  if (spoken) URL.revokeObjectURL(spoken.url);
+  return (spoken = { key, blob, url: URL.createObjectURL(blob) });
+}
+
+$("saysend").onclick = () => withText("Die Ansage wird vorbereitet …", (args) =>
+  forTargets("Text durchgesagt", (s) => {
+    if (!canSpeak(s, args.voice)) return Promise.reject(new Error("Der Pi braucht zuerst das Update (pi-einrichten.sh)"));
+    return api(s, "/speak", { ...postJson({ ...args, chime: $("saychime").checked }), timeout: 130000 });
+  }));
+$("sayhear").onclick = () => withText("Die Ansage wird vorbereitet …", async (args) => {
+  const { url } = await fetchSpeech(args);
+  const player = $("sayplay");
+  if (player.src !== url) player.src = url;
+  player.hidden = false;
+  player.currentTime = 0;
+  // Handys starten Ton nach längerem Warten nicht immer selbst: dann bleibt der Abspielknopf
+  await player.play().catch(() => {});
+});
+$("saylib").onclick = () => withText("Die Ansage wird vorbereitet …", async (args) => {
+  const { blob } = await fetchSpeech(args);
+  openClip({ blob, name: pretty(clipName(args.text)) });
+});
+$("saytext").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$("saysend").disabled) $("saysend").click(); }
+});
+
+const ptt = $("ptt");
+ptt.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  if ($("latch").checked) { talk && !talk.released ? endTalk() : startTalk(); return; }
+  ptt.setPointerCapture(e.pointerId);
+  startTalk();
+});
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"])
+  ptt.addEventListener(ev, () => { if (!$("latch").checked) endTalk(); });
+ptt.addEventListener("contextmenu", (e) => e.preventDefault());
+
+const typing = (e) => e.target.matches("input[type=text], input[name=voice], #saychime, textarea, audio");
+window.addEventListener("keydown", (e) => {
+  if (typing(e) || document.querySelector("dialog[open]")) return;
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (!e.repeat) startTalk();
+  } else if (e.key === "Escape") {
+    $("stop").click();
+  } else if (/^[1-9]$/.test(e.key) && !e.repeat && clipOrder[e.key - 1]) {
+    playClip(clipOrder[e.key - 1]);
+  }
+});
+window.addEventListener("keyup", (e) => { if (e.code === "Space" && !typing(e)) { e.preventDefault(); endTalk(); } });
+window.addEventListener("blur", endTalk);
+
+buildSites();
+renderSites();
+if (CFG.app) {
+  // Was sichtbar ist, entscheidet applyRole nach der ersten Antwort des Pi
+  for (const id of ["nomic", "livebox", "recbox", "saybox", "library"]) $(id).hidden = true;
+  $("logout").hidden = false;
+  readLink();
+  window.addEventListener("hashchange", () => { readLink(); poll(); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return poll();
+    // App im Hintergrund: Durchsage und Aufnahme beenden, Mikrofon freigeben
+    if (rec) stopRec();
+    endTalk();
+    setTimeout(() => { if (document.hidden) releaseAudio(); }, 400);
+  });
+}
+poll();
+setInterval(poll, 4000);
+</script>
+</body>
+</html>
