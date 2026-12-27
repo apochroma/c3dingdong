@@ -37,16 +37,23 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import socket
+import struct
 import time
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
 RATE = 16000
-CLIP_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+CLIP_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")  # \Z statt $: $ liesse einen Zeilenumbruch am Ende zu
 MIN_DB = -40  # leiseste Reglerstellung über stumm
 MAX_CLIP_BYTES = 20 * 1024 * 1024
+MAX_CLIP_S = 600     # längste Aufnahme in Sekunden
+MAX_CLIPS = 200
+MIN_FREE_BYTES = 500 * 1024 * 1024  # so viel Speicher bleibt auf der SD-Karte immer frei
+WAV_RATES = range(8000, 48001)
+WAV_PCM_GUID = bytes.fromhex("0100000000001000800000aa00389b71")
 MAX_TEXT = 400       # Zeichen pro Textansage
 TTS_TIMEOUT = 120    # Sekunden, inklusive Laden der Stimmen beim ersten Mal
 # Nur diese Dateien der App werden ausgeliefert. Sie enthalten keine Geheimnisse.
@@ -59,6 +66,7 @@ APP_FILES = {
     "icon-512.png": "image/png",
 }
 GUEST_TALK_S = 20          # so lange darf ein Gast am Stück live sprechen
+GUEST_MESSAGE_S = 32       # längste Sprachnachricht eines Gasts, die App nimmt höchstens 30 s auf
 GUEST_BODY = 1_000_000     # grösste Anfrage eines Gasts, rund 30 s Sprachnachricht
 # Was ein Gast aufrufen darf und welche Freigabe es dafür braucht. Alles andere ist gesperrt.
 GUEST_PATHS = {"/": None, "/clips": None, "/stop": None,
@@ -223,8 +231,47 @@ class Speech:
             return self.out.read_bytes()
 
 
-def is_wav(data):
-    return len(data) >= 44 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+class BadAudio(Exception):
+    """Die hochgeladene Datei wird nicht angenommen. Der Text ist die Meldung für den Benutzer."""
+
+
+def clean_wav(data, max_seconds=MAX_CLIP_S):
+    """Prüft eine fremde WAV-Datei und baut sie neu auf. Wirft BadAudio, wenn etwas nicht passt.
+
+    Aus der Datei stammen nur Abtastrate, Kanalzahl und Ton, alles geprüft. Der Kopf wird selbst
+    geschrieben, damit aplay nie Bytes aus einem fremden Kopf auswertet. Metadaten fallen weg.
+    """
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise BadAudio("Nur WAV-Dateien werden unterstützt")
+    view = memoryview(data)
+    fmt = None
+    pos = 12
+    while pos + 8 <= len(data):
+        kind, size = struct.unpack_from("<4sI", data, pos)
+        # Gestreamte Dateien nennen eine zu grosse Länge: dann zählt, was wirklich da ist
+        body = view[pos + 8:pos + 8 + size]
+        if kind == b"fmt " and fmt is None:
+            fmt = bytes(body[:40])
+        elif kind == b"data":
+            break
+        pos += 8 + size + size % 2
+    else:
+        raise BadAudio("Die WAV-Datei ist beschädigt")
+    if fmt is None or len(fmt) < 16:
+        raise BadAudio("Die WAV-Datei ist beschädigt")
+    tag, channels, rate, _, _, bits = struct.unpack_from("<HHIIHH", fmt)
+    pcm = tag == 1 or (tag == 0xFFFE and fmt[24:40] == WAV_PCM_GUID)
+    if not pcm or bits != 16 or channels not in (1, 2) or rate not in WAV_RATES:
+        raise BadAudio("Nur WAV mit 16 Bit, Mono oder Stereo und 8 bis 48 kHz wird unterstützt")
+    block = channels * 2
+    body = body[:len(body) - len(body) % block]
+    if not body:
+        raise BadAudio("Die WAV-Datei enthält keinen Ton")
+    if len(body) > max_seconds * rate * block:
+        raise BadAudio(f"Die Aufnahme ist zu lang, höchstens {max_seconds} Sekunden")
+    head = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(body), b"WAVE", b"fmt ", 16,
+                       1, channels, rate, rate * block, block, 16, b"data", len(body))
+    return head + body
 
 
 def err(status, message):
@@ -386,9 +433,10 @@ def make_app(cfg):
         return web.json_response({"ok": True})
 
     async def message(request):
-        data = await request.read()
-        if not is_wav(data):
-            return err(415, "Nur WAV-Dateien werden unterstützt")
+        try:
+            data = clean_wav(await request.read(), GUEST_MESSAGE_S if is_guest(request) else MAX_CLIP_S)
+        except BadAudio as e:
+            return err(415, str(e))
         if state["talking"]:
             return err(409, "Es wird gerade live gesprochen")
         if wait := guest_wait(request):
@@ -478,10 +526,15 @@ def make_app(cfg):
         name = request.match_info["name"]
         if not CLIP_NAME.match(name):
             return err(400, "Ungültiger Name: nur A-Z, a-z, 0-9, _ und -, max. 40 Zeichen")
-        data = await request.read()
-        if not is_wav(data):
-            return err(415, "Nur WAV-Dateien werden unterstützt")
+        try:
+            data = clean_wav(await request.read())
+        except BadAudio as e:
+            return err(415, str(e))
         path = clips / f"{name}.wav"
+        if not path.is_file() and len(list_clips()) >= MAX_CLIPS:
+            return err(409, f"Es sind schon {MAX_CLIPS} Töne gespeichert, bitte zuerst einen löschen")
+        if shutil.disk_usage(clips).free < MIN_FREE_BYTES + len(data):
+            return err(507, "Auf dem Pi ist zu wenig Speicher frei")
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(data)
         if path.is_file():  # Beim Ersetzen den Platz in der Reihenfolge behalten
@@ -497,7 +550,7 @@ def make_app(cfg):
         if not CLIP_NAME.match(name) or not path.is_file():
             return err(404, "Clip nicht gefunden")
         return web.Response(body=path.read_bytes(), content_type="audio/wav",
-                            headers={"Cache-Control": "no-store"})
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     async def rename(request):
         name, to = request.match_info["name"], request.query.get("to", "")
