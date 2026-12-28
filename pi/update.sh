@@ -4,10 +4,13 @@
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Bitte mit sudo starten."; exit 1; }
 D=$(cd "$(dirname "$0")" && pwd); Z=/opt/intercom; B=$Z/vorher
-python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$D/intercom.py"
+for f in intercom.py tts_worker.py; do python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$D/$f"; done
+# Fehlende Stimmen laden, solange die alte Version noch läuft. Ohne spricht die deutsche Stimme alles.
+bash "$D/install_tts.sh" $Z/tts || echo "ACHTUNG: Nicht alle Stimmen geladen (Meldung oben), das Update geht trotzdem weiter."
 C=/etc/default/intercom
-rm -rf $B; install -d -m 750 $B; cp -p $Z/intercom.py $Z/app/index.html $Z/app/manifest.webmanifest $C $B/
+rm -rf $B; install -d -m 750 $B; cp -p $Z/intercom.py $Z/tts_worker.py $Z/app/index.html $Z/app/manifest.webmanifest $C $B/
 install -m 755 "$D/intercom.py" $Z/intercom.py
+install -m 755 "$D/tts_worker.py" $Z/tts_worker.py
 install -m 644 "$D/app/index.html" $Z/app/index.html
 install -m 644 "$D/app/manifest.webmanifest" $Z/app/manifest.webmanifest
 sed -i 's/^INTERCOM_NAME=.*/INTERCOM_NAME="Transalpin"/' $C
@@ -19,7 +22,9 @@ for _ in $(seq 20); do
     echo "OK - Update installiert."; exit 0
   fi
 done
-install -m 755 $B/intercom.py $Z/intercom.py; install -m 644 $B/index.html $B/manifest.webmanifest $Z/app/
+install -m 755 $B/intercom.py $B/tts_worker.py $Z/; install -m 644 $B/index.html $B/manifest.webmanifest $Z/app/
 cp -p $B/intercom $C
+# Die alte Sprachausgabe lädt alle Stimmen auf einmal, drei passen nicht in den Speicher
+cmp -s "$D/tts_worker.py" $Z/tts_worker.py || rm -f $Z/tts/voices/en.onnx $Z/tts/voices/en.onnx.json
 systemctl restart intercom
 echo "FEHLER - vorherige Version wiederhergestellt."; exit 1

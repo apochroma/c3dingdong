@@ -2,10 +2,12 @@
 """
 Sprachausgabe für den Intercom-Empfänger, läuft in der eigenen Umgebung /opt/intercom/tts/venv.
 
-Wird von intercom.py gestartet und bleibt geladen. Pro Zeile kommt auf stdin ein Auftrag
-{"text": ..., "voice": ..., "out": ...}, die Antwort ist eine Zeile {"ok": true} auf stdout.
+Wird von intercom.py gestartet und läuft weiter. Pro Zeile kommt auf stdin ein Auftrag
+{"parts": [[STIMME, TEXT], ...], "out": ...}, die Antwort ist eine Zeile {"ok": true} auf stdout.
 Alles wird auf dem Pi berechnet, der Text geht an keinen Dienst im Internet.
 """
+import ctypes
+import gc
 import json
 import os
 import sys
@@ -49,7 +51,39 @@ def louder(samples, rate):
     return np.clip(out, -0.98, 0.98)[:len(samples)]
 
 
-def synthesize(voice, text, out):
+def level(samples, rate):
+    """Mittlerer Pegel der Sprache, Pausen zählen nicht mit."""
+    step = rate // 50  # 20 ms
+    blocks = samples[:len(samples) - len(samples) % step].reshape(-1, step)
+    if not len(blocks):
+        return 0.0
+    power = np.mean(blocks ** 2, axis=1)
+    return float(np.sqrt(np.mean(power[power >= 0.01 * power.max()])))
+
+
+class Voices:
+    """Hält immer nur eine Stimme geladen: Jede belegt gut 200 MB, der Pi 3 hat nicht einmal 1 GB."""
+
+    def __init__(self, folder):
+        self.paths = {p.stem: p for p in sorted(Path(folder).glob("*.onnx"))}
+        self.name = self.voice = None
+
+    def get(self, name):
+        if name != self.name:
+            path = self.paths[name]
+            self.name = self.voice = None  # zuerst freigeben, dann laden
+            gc.collect()
+            try:
+                ctypes.CDLL("libc.so.6").malloc_trim(0)  # freien Speicher wirklich ans System zurückgeben
+            except (OSError, AttributeError):
+                pass  # kein Linux mit glibc
+            self.voice = PiperVoice.load(path)
+            self.name = name
+        return self.voice
+
+
+def speak(voice, text):
+    """Liefert (Ton, Abtastrate) für einen Text, fertig bearbeitet für das Horn."""
     parts, rate = [], None
     for chunk in voice.synthesize(text):
         if rate is None:
@@ -59,7 +93,31 @@ def synthesize(voice, text, out):
         parts.append(np.asarray(chunk.audio_float_array).reshape(-1))
     if not parts or not sum(map(len, parts)):
         raise ValueError("Der Text enthält nichts zum Sprechen")
-    samples = for_horn(np.concatenate(parts), rate)
+    return for_horn(np.concatenate(parts), rate), rate
+
+
+def synthesize(voices, parts, out):
+    """Spricht [(Stimme, Text), ...] nacheinander in eine Datei. Alle Stimmen werden gleich laut."""
+    # Nach Stimme sortiert rechnen, damit jede nur einmal geladen wird. Die erste kommt zuletzt dran
+    # und bleibt geladen: Das ist die deutsche, die auch die nächste Textansage braucht.
+    order = list(dict.fromkeys(name for name, _ in parts))
+    order = order[1:] + order[:1]
+    done = {}
+    for name in order:
+        for i, (wanted, text) in enumerate(parts):
+            if wanted == name:
+                done[i] = speak(voices.get(name), text)
+    rate = done[0][1]
+    if any(r != rate for _, r in done.values()):
+        raise ValueError("Die Stimmen haben verschiedene Abtastraten")
+    if len(order) > 1:
+        # Pro Stimme ein Faktor, nicht pro Satz. Nur leiser machen, damit nichts übersteuert.
+        levels = {name: level(np.concatenate([done[i][0] for i, p in enumerate(parts) if p[0] == name]), rate)
+                  for name in order}
+        target = min(levels.values())
+        done = {i: (s * (target / max(levels[parts[i][0]], 1e-9)), r) for i, (s, r) in done.items()}
+    gap = np.zeros(int(rate * SENTENCE_GAP_S))
+    samples = np.concatenate([x for i in range(len(parts)) for x in (gap, done[i][0])][1:])
     with wave.open(out, "wb") as f:
         f.setnchannels(1)
         f.setsampwidth(2)
@@ -72,11 +130,13 @@ def main():
     replies = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
     os.nice(5)  # Live-Sprache und Wiedergabe haben Vorrang
-    voices = {p.stem: PiperVoice.load(p) for p in sorted(Path(sys.argv[1]).glob("*.onnx"))}
+    voices = Voices(sys.argv[1])
+    if "frau" in voices.paths:
+        voices.get("frau")  # vorab laden, damit die erste Ansage nicht wartet
     for line in sys.stdin:
         try:
             job = json.loads(line)
-            synthesize(voices[job["voice"]], job["text"], job["out"])
+            synthesize(voices, job["parts"], job["out"])
             answer = {"ok": True}
         except Exception as e:  # ein fehlerhafter Text darf den Dienst nicht beenden
             print(f"Sprachausgabe: {e!r}", file=sys.stderr, flush=True)

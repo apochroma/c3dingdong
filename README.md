@@ -10,7 +10,7 @@ App: https://c3dingdong.krokodilbirne.work/app/
 | Pfad | Inhalt |
 |---|---|
 | `pi/intercom.py` | Server (Python, aiohttp) mit HTTP-Schnittstelle und Live-Sprache; Endpunkte stehen oben in der Datei |
-| `pi/tts_worker.py` | Sprachausgabe mit Piper, eine Frauen- und eine Männerstimme |
+| `pi/tts_worker.py` | Sprachausgabe mit Piper, eine Frauen- und eine Männerstimme, dazu Englisch für Vortragstitel |
 | `pi/app/` | Bedien-App für Handy und Computer |
 | `pi/clips/` | Start-Clips für eine neue Installation |
 | `pi/install.sh` | Installation nach `/opt/intercom`, mit HiFiBerry Amp: `--hifiberry` |
@@ -39,8 +39,20 @@ sudo bash pi/install.sh               # mit USB-Soundkarte
 sudo bash pi/update.sh
 ```
 
-Das Script ersetzt `intercom.py`, `index.html` und `manifest.webmanifest` und setzt den Standortnamen
+Das Script ersetzt `intercom.py`, `tts_worker.py`, `index.html` und `manifest.webmanifest`, lädt fehlende
+Stimmen und setzt den Standortnamen
 auf «Transalpin».
+
+## Ansagen vor Vorträgen
+
+Unter «Fahrplan» schaltet der Admin automatische Ansagen ein: 10 Minuten vor jedem Vortrag mit Uhrzeit,
+Saal und Titel, englische Titel spricht eine englische Stimme. Vorträge mit gleichem Beginn kommen in einer Ansage. Ist das Horn besetzt, wartet die
+Ansage bis zu 3 Minuten und fällt sonst aus. Der Fahrplan wird alle 10 Minuten neu geladen, Quelle ist
+`FAHRPLAN_URL` in `pi/intercom.py` oder `INTERCOM_FAHRPLAN` in `/etc/default/intercom`.
+
+Die englische Stimme ist [«cori» von Piper](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/cori/medium)
+(CC BY 4.0, gesprochen von Cori Samuel). Es ist immer nur eine Stimme geladen, mehr passen nicht in den
+Speicher des Pi 3. Beim Wechsel der Stimme dauert eine Ansage darum ein paar Sekunden länger.
 
 ## Zugang
 

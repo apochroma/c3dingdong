@@ -23,6 +23,8 @@ HTTP-Schnittstelle (Token per ?token=... oder Header X-Token):
   WS   /talk                Live-Sprache: binäre Frames, PCM 16 bit, 16 kHz, mono
   GET|POST /admin/guest     Gäste-Zugang ansehen / ändern (nur mit dem Admin-Token)
   POST /admin/guest/new     Neues Gäste-Token, das alte gilt sofort nicht mehr
+  GET|POST /admin/fahrplan  Automatische Ansagen vor Vorträgen ansehen / ändern
+  POST /admin/fahrplan/test Die nächste Vortragsansage jetzt abspielen
 
 Der Token aus der Konfiguration ist der Admin-Token und darf alles. Gäste haben einen
 eigenen Token und dürfen nur, was im Admin-Bereich freigegeben ist.
@@ -42,9 +44,10 @@ import shutil
 import socket
 import struct
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 RATE = 16000
 CLIP_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")  # \Z statt $: $ liesse einen Zeilenumbruch am Ende zu
@@ -56,7 +59,7 @@ MIN_FREE_BYTES = 500 * 1024 * 1024  # so viel Speicher bleibt auf der SD-Karte i
 WAV_RATES = range(8000, 48001)
 WAV_PCM_GUID = bytes.fromhex("0100000000001000800000aa00389b71")
 MAX_TEXT = 400       # Zeichen pro Textansage
-TTS_TIMEOUT = 120    # Sekunden, inklusive Laden der Stimmen beim ersten Mal
+TTS_TIMEOUT = 120    # Sekunden, inklusive Laden der Stimme
 # Nur diese Dateien der App werden ausgeliefert. Sie enthalten keine Geheimnisse.
 APP_FILES = {
     "index.html": "text/html",
@@ -74,6 +77,14 @@ APP_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+FAHRPLAN_URL = "https://cfp.cccv.de/40c3/schedule/export/schedule.json"
+FAHRPLAN_LEAD_MIN = 10     # so viele Minuten vor Beginn kommt die Ansage
+FAHRPLAN_LATE_MIN = 3      # ist das Horn besetzt, wird höchstens so lange gewartet, dann fällt sie aus
+FAHRPLAN_PREPARE_S = 150   # so früh wird die Sprache berechnet, damit die Ansage pünktlich kommt
+ENGLISH_VOICE = "en"       # nur für englische Vortragstitel, in der App nicht wählbar
+FAHRPLAN_FETCH_S = 600     # Fahrplan so oft neu laden, Vorträge werden oft verschoben
+FAHRPLAN_RETRY_S = 60
+FAHRPLAN_BYTES = 10_000_000
 GUEST_TALK_S = 20          # so lange darf ein Gast am Stück live sprechen
 GUEST_MESSAGE_S = 32       # längste Sprachnachricht eines Gasts, die App nimmt höchstens 30 s auf
 GUEST_CLIP_PREFIX = "Gast_"  # daran erkennt man Ansagen, die Gäste gespeichert haben
@@ -137,6 +148,126 @@ class Guest:
         return hmac.compare_digest(given, self.data["token"].encode())
 
 
+def spoken_text(text):
+    """Macht aus beliebigem Text eine Zeile zum Vorlesen, mit Satzzeichen am Ende jeder Zeile."""
+    # [[ ]] wäre für Piper Lautschrift. Zeilenenden ohne Satzzeichen werden zu einer Pause.
+    text = text.replace("[[", " ").replace("]]", " ")
+    lines = [" ".join(part.split()) for part in text.splitlines()]
+    return " ".join(part if part[-1] in ".!?:;," else part + "." for part in lines if part)
+
+
+class Fahrplan:
+    """Vorträge aus dem Fahrplan und welche davon angesagt werden. Einstellungen gespeichert als JSON."""
+
+    def __init__(self, path, url):
+        self.path = path
+        self.url = url
+        self.talks = []      # (Beginn, Saal, Titel, Sprache), nach Beginn sortiert
+        self.rooms = []      # alle Säle im Fahrplan
+        self.loaded = None   # wann zuletzt geladen (time.time)
+        self.error = None
+        # muted statt einer Liste erlaubter Säle: ein neuer Saal wird so von selbst angesagt
+        self.data = {"enabled": False, "voice": "frau", "muted": []}
+        try:
+            saved = json.loads(path.read_text())
+            self.data = self.checked({k: v for k, v in saved.items() if k in self.data})
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, AttributeError) as e:
+            log.warning("Fahrplan-Einstellungen nicht lesbar, Ansagen bleiben aus: %s", e)
+
+    def checked(self, new):
+        data = dict(self.data)
+        for key, value in new.items():
+            if (key == "enabled" and isinstance(value, bool)
+                    or key == "voice" and value in ("frau", "mann")
+                    or key == "muted" and isinstance(value, list) and len(value) <= 100
+                    and all(isinstance(v, str) and len(v) <= 60 for v in value)):
+                data[key] = value
+            else:
+                raise ValueError(f"Ungültige Einstellung: {key}")
+        return data
+
+    def change(self, new):
+        data = self.checked(new)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(self.path)
+        self.data = data
+
+    @staticmethod
+    def parse(raw):
+        """Liest das schedule.json von pretalx. Einzelne unbrauchbare Einträge werden übersprungen."""
+        talks = set()
+        for day in json.loads(raw)["schedule"]["conference"]["days"]:
+            for room, events in day["rooms"].items():
+                for event in events:
+                    try:
+                        start = datetime.fromisoformat(event["date"])
+                        title = " ".join(event["title"].split())[:200]
+                        language = "en" if event.get("language") == "en" else "de"
+                    except (KeyError, TypeError, ValueError, AttributeError):
+                        continue
+                    if start.tzinfo and title:
+                        talks.add((start, " ".join(room.split())[:60], title, language))
+        if not talks:
+            raise ValueError("Der Fahrplan enthält keine Vorträge")
+        return sorted(talks)
+
+    async def fetch(self):
+        """Lädt den Fahrplan neu. Klappt das nicht, gilt der bisherige weiter."""
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=30)) as session:
+                async with session.get(self.url) as res:
+                    if res.status != 200:
+                        raise ValueError(f"HTTP {res.status}")
+                    raw = bytearray()
+                    async for part in res.content.iter_chunked(65536):
+                        raw += part
+                        if len(raw) > FAHRPLAN_BYTES:
+                            raise ValueError("Die Antwort ist zu gross")
+            self.talks = self.parse(raw)
+        except (ClientError, asyncio.TimeoutError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            self.error = str(e) or type(e).__name__
+            log.warning("Fahrplan nicht geladen: %s", self.error)
+            return False
+        self.rooms = sorted({room for _, room, _, _ in self.talks})
+        self.loaded, self.error = time.time(), None
+        return True
+
+    def slots(self, after):
+        """Vorträge ab diesem Zeitpunkt in den gewählten Sälen, zusammengefasst nach Beginn."""
+        found = {}
+        for start, room, title, language in self.talks:
+            if start > after and room not in self.data["muted"]:
+                found.setdefault(start, []).append((room, title, language))
+        return list(found.items())
+
+    @staticmethod
+    def parts(start, talks, minutes):
+        """Die Ansage als [(Sprache, Text), ...]: Englische Titel spricht die englische Stimme."""
+        clock = f"{start.hour} Uhr" + (f" {start.minute}" if start.minute else "")
+        when = "In einer Minute" if minutes == 1 else f"In {minutes} Minuten"
+        if len(talks) == 1:
+            raw = [("de", f"{when}, um {clock}, im Saal {talks[0][0]}:"), (talks[0][2], talks[0][1])]
+        else:
+            raw = [("de", f"{when}, um {clock}, beginnen {len(talks)} Vorträge")]
+            for room, title, language in talks:
+                raw += [("de", f"Im Saal {room}:"), (language, title)]
+        joined = []
+        for language, text in raw:
+            text = spoken_text(text)
+            if joined and joined[-1][0] == language:
+                joined[-1] = (language, joined[-1][1] + " " + text)
+            elif any(c.isalnum() for c in text):  # Piper kann aus reinen Zeichen nichts machen
+                joined.append((language, text))
+        return joined
+
+    @staticmethod
+    def text(start, talks, minutes):
+        return " ".join(text for _, text in Fahrplan.parts(start, talks, minutes))
+
+
 class Player:
     """Es läuft immer höchstens ein aplay-Prozess."""
 
@@ -190,7 +321,7 @@ class Player:
 
 
 class Speech:
-    """Text zu Sprache. Der Hilfsprozess hält die Stimmen geladen und macht einen Auftrag nach dem anderen."""
+    """Text zu Sprache. Der Hilfsprozess hält eine Stimme geladen und macht einen Auftrag nach dem anderen."""
 
     def __init__(self, folder, out):
         self.python = folder / "venv/bin/python"
@@ -199,12 +330,16 @@ class Speech:
         self.out = out
         self.proc = None
         self.lock = asyncio.Lock()
-        self.last = None  # (Stimme, Text) der Datei in self.out
+        self.last = None  # [[Stimme, Text], ...] der Datei in self.out
 
-    def voices(self):
+    def installed(self):
         if not self.python.exists() or not self.worker.is_file():
             return []
         return sorted(p.stem for p in self.voice_dir.glob("*.onnx") if p.with_name(p.name + ".json").is_file())
+
+    def voices(self):
+        """Stimmen, die man für Textansagen wählen kann."""
+        return [v for v in self.installed() if v != ENGLISH_VOICE]
 
     async def start(self):
         if self.proc is None or self.proc.returncode is not None:
@@ -228,12 +363,16 @@ class Speech:
         return json.loads(line)
 
     async def wav(self, voice, text):
+        return await self.wav_parts([[voice, text]])
+
+    async def wav_parts(self, parts):
+        """Spricht mehrere Teile mit eigener Stimme nacheinander: [[Stimme, Text], ...]."""
         async with self.lock:
-            if self.last != (voice, text) or not self.out.is_file():
+            if self.last != parts or not self.out.is_file():
                 self.last = None
                 try:
                     answer = await asyncio.wait_for(
-                        self._ask({"voice": voice, "text": text, "out": str(self.out)}), TTS_TIMEOUT)
+                        self._ask({"parts": parts, "out": str(self.out)}), TTS_TIMEOUT)
                 except asyncio.TimeoutError:
                     await self.stop()
                     raise RuntimeError("Die Sprachausgabe hat zu lange gebraucht") from None
@@ -243,7 +382,7 @@ class Speech:
                     raise
                 if not answer["ok"]:
                     raise RuntimeError(answer["error"])
-                self.last = (voice, text)
+                self.last = parts
             return self.out.read_bytes()
 
 
@@ -308,6 +447,8 @@ def make_app(cfg):
     guest = Guest(state_file.with_name("guest.json"))
     message_file = state_file.with_name("message.wav")
     speech_file = state_file.with_name("speech.wav")
+    fahrplan = Fahrplan(state_file.with_name("fahrplan.json"), cfg.fahrplan)
+    fahrplan_file = state_file.with_name("vortrag.wav")
     speech = Speech(Path(cfg.tts), state_file.with_name("tts.wav"))
     token = cfg.token.encode()
 
@@ -487,10 +628,7 @@ def make_app(cfg):
         voice = args.get("voice") or voices[0]
         if voice not in voices:
             return None, err(400, f"Unbekannte Stimme, möglich: {', '.join(voices)}")
-        # [[ ]] wäre für Piper Lautschrift. Zeilenenden ohne Satzzeichen werden zu einer Pause.
-        text = args.get("text", "").replace("[[", " ").replace("]]", " ")
-        lines = [" ".join(part.split()) for part in text.splitlines()]
-        text = " ".join(part if part[-1] in ".!?:;," else part + "." for part in lines if part)
+        text = spoken_text(args.get("text", ""))
         if not any(c.isalnum() for c in text):
             return None, err(400, "Bitte einen Text eingeben")
         if len(text) > MAX_TEXT + 20:  # Reserve für die ergänzten Punkte
@@ -575,6 +713,112 @@ def make_app(cfg):
         state["guest_saved"] = time.monotonic()
         log.info("Textansage gespeichert: %s%s", name, " (Gast)" if is_guest(request) else "")
         return web.json_response({"ok": True, "name": name, "clips": list_clips()})
+
+    def horn_free():
+        return not (state["talking"] or player.busy or state["preparing"])
+
+    async def announce(start, talks, now=None):
+        """Sagt Vorträge an, sobald das Horn frei ist. False, wenn es dafür zu spät wurde."""
+        async def prepared(minutes):
+            german = fahrplan.data["voice"]
+            english = ENGLISH_VOICE if ENGLISH_VOICE in speech.installed() else german
+            return minutes, await speech.wav_parts(
+                [[english if language == "en" else german, text]
+                 for language, text in Fahrplan.parts(start, talks, minutes)])
+
+        due = start - timedelta(minutes=FAHRPLAN_LEAD_MIN)
+        latest = due + timedelta(minutes=FAHRPLAN_LATE_MIN)
+        ready = None
+        while True:
+            current = datetime.now(timezone.utc)
+            if not now and (current > latest or not fahrplan.data["enabled"]):
+                return False
+            left = FAHRPLAN_LEAD_MIN if now else max(1, round((start - max(current, due)).total_seconds() / 60))
+            if ready is None or ready[0] != left:
+                ready = await prepared(left)
+                continue  # die Berechnung kann gedauert haben: Uhrzeit und Horn neu prüfen
+            if (now or current >= due) and horn_free():
+                break
+            if now:
+                return False
+            await asyncio.sleep(0.5)
+        new_request()
+        state["by_guest"] = False
+        await play_once(fahrplan_file, ready[1], "vortrag")
+        log.info("Vortragsansage %s, %d Vorträge", start.strftime("%H:%M"), len(talks))
+        return True
+
+    async def fahrplan_loop():
+        done = set()  # (Beginn, Säle und Titel): ein verschobener Vortrag wird neu angesagt
+        next_fetch = 0
+        while True:
+            await asyncio.sleep(1)
+            if not fahrplan.data["enabled"]:
+                continue
+            try:
+                if time.monotonic() >= next_fetch:
+                    ok = await fahrplan.fetch()
+                    next_fetch = time.monotonic() + (FAHRPLAN_FETCH_S if ok else FAHRPLAN_RETRY_S)
+                now = datetime.now(timezone.utc)
+                lead = timedelta(minutes=FAHRPLAN_LEAD_MIN)
+                done = {key for key in done if key[0] > now}
+                for start, talks in fahrplan.slots(now + lead - timedelta(minutes=FAHRPLAN_LATE_MIN)):
+                    if start - lead - timedelta(seconds=FAHRPLAN_PREPARE_S) > now:
+                        break
+                    talks = [t for t in talks if (start, t) not in done]
+                    if talks:
+                        done.update((start, t) for t in talks)
+                        if not await announce(start, talks):
+                            log.info("Vortragsansage %s ausgelassen", start.strftime("%H:%M"))
+                        break
+            except Exception as e:  # eine Panne darf die nächsten Ansagen nicht verhindern
+                log.warning("Vortragsansage: %r", e)
+
+    def fahrplan_info():
+        now = datetime.now(timezone.utc)
+        upcoming = fahrplan.slots(now + timedelta(minutes=FAHRPLAN_LEAD_MIN))[:3]
+        return web.json_response({
+            "ok": True, **fahrplan.data, "rooms": fahrplan.rooms, "error": fahrplan.error,
+            "loaded": fahrplan.loaded, "minutes": FAHRPLAN_LEAD_MIN,
+            "next": [{"at": (start - timedelta(minutes=FAHRPLAN_LEAD_MIN)).strftime("%H:%M"),
+                      "day": (start - timedelta(minutes=FAHRPLAN_LEAD_MIN)).strftime("%d.%m."),
+                      "text": Fahrplan.text(start, talks, FAHRPLAN_LEAD_MIN)} for start, talks in upcoming]})
+
+    async def fahrplan_get(request):
+        if fahrplan.loaded is None or time.time() - fahrplan.loaded > FAHRPLAN_FETCH_S:
+            await fahrplan.fetch()
+        return fahrplan_info()
+
+    async def fahrplan_set(request):
+        try:
+            new = dict(await request.json())
+            if new.get("enabled") and not speech.voices():
+                return err(501, "Die Sprachausgabe ist auf diesem Pi nicht installiert")
+            fahrplan.change(new)
+        except (ValueError, TypeError) as e:
+            return err(400, str(e) or "Ungültige Anfrage")
+        log.info("Fahrplan: %s", fahrplan.data)
+        return fahrplan_info()
+
+    async def fahrplan_test(request):
+        upcoming = fahrplan.slots(datetime.now(timezone.utc))
+        if not upcoming:
+            return err(404, "Im Fahrplan steht kein weiterer Vortrag in den gewählten Sälen")
+        if not horn_free():
+            return err(409, "Es läuft gerade etwas, bitte kurz warten")
+        try:
+            if not await announce(*upcoming[0], now=True):
+                return err(409, "Es läuft gerade etwas, bitte kurz warten")
+        except (RuntimeError, OSError, ValueError) as e:
+            return err(500, f"Sprachausgabe fehlgeschlagen: {e}")
+        return web.json_response({"ok": True})
+
+    async def start_fahrplan(app):
+        app["fahrplan"] = asyncio.create_task(fahrplan_loop())
+
+    async def stop_fahrplan(app):
+        app["fahrplan"].cancel()
+        await asyncio.gather(app["fahrplan"], return_exceptions=True)
 
     async def start_speech(_app):
         if speech.voices():
@@ -823,9 +1067,14 @@ def make_app(cfg):
     app.router.add_get("/admin/guest", guest_get)
     app.router.add_post("/admin/guest", guest_set)
     app.router.add_post("/admin/guest/new", guest_new)
+    app.router.add_get("/admin/fahrplan", fahrplan_get)
+    app.router.add_post("/admin/fahrplan", fahrplan_set)
+    app.router.add_post("/admin/fahrplan/test", fahrplan_test)
     app.router.add_route("OPTIONS", "/{tail:.*}", preflight)
     app.on_startup.append(start_volume)
     app.on_startup.append(start_speech)
+    app.on_startup.append(start_fahrplan)
+    app.on_cleanup.append(stop_fahrplan)
     app.on_cleanup.append(stop_speech)
     app.on_shutdown.append(lambda _: player.stop())
     return app
@@ -849,6 +1098,8 @@ def main():
                     help="Ordner mit der Bedien-App")
     ap.add_argument("--tts", default=env("INTERCOM_TTS", str(here / "tts")),
                     help="Ordner mit der Sprachausgabe (venv/ und voices/), darf fehlen")
+    ap.add_argument("--fahrplan", default=env("INTERCOM_FAHRPLAN") or FAHRPLAN_URL,
+                    help="Adresse des Fahrplans (schedule.json von pretalx)")
     ap.add_argument("--chime", default=env("INTERCOM_CHIME", "gong"),
                     help="Clip vor Live-Sprache (leer = kein Gong)")
     ap.add_argument("--mixer", default=env("INTERCOM_MIXER", ""),
