@@ -594,6 +594,7 @@ def make_app(cfg):
     state_file = Path(cfg.state)
     guest = Guest(state_file.with_name("guest.json"))
     button = Button(state_file.with_name("button.json"))
+    presses = telefon.Journal()  # jeder Druck auf den Pushbutton, auch abgelehnte
     phone_settings = PhoneSettings(state_file.with_name("phone.json"))
     last_call = {}  # wer zuletzt angerufen hat, nur im Speicher
     message_file = state_file.with_name("message.wav")
@@ -651,8 +652,35 @@ def make_app(cfg):
         "Access-Control-Allow-Private-Network": "true",
     }
 
+    def note_press(request, status, result):
+        """Fürs Protokoll im Menü «Pushbutton»: Was kam an, was wurde daraus?"""
+        if request.get("role") == "admin":
+            way = "Test in der App"
+        else:
+            way = request.headers.get("X-Forwarded-Proto", "").lower()
+            way = way if way in ("http", "https") else "direkt"
+        length = {"short": "Kurz", "long": "Lang"}.get(request.query.get("press", "short"), "Druck")
+        text = f"{length} ({way}): " + (result if status == 200 else f"abgelehnt, {status}: {result}")
+        presses.note(text, merge=status == 401)  # falsche Token können viele kommen, jeder echte Druck zählt einzeln
+        if status not in (200, 401):  # falsche Token nicht, sonst könnten Fremde das Systemprotokoll füllen
+            log.info("Pushbutton %s", text)
+
+    async def press_logged(request):
+        resp = await press(request)
+        answer = json.loads(resp.text)
+        started = answer.get("playing")
+        note_press(request, resp.status, answer.get("error") or
+                   f"spielt {'den Fahrplan' if started == PLAN else started}")
+        return resp
+
     @web.middleware
     async def cors_and_auth(request, handler):
+        resp = await checked(request, handler)
+        if request.path == "/button" and request.get("denied"):
+            note_press(request, resp.status, request["denied"])
+        return resp
+
+    async def checked(request, handler):
         if request.method == "OPTIONS":
             return web.Response(headers=CORS)
         if request.path == "/app" or request.path.startswith("/app/"):
@@ -669,6 +697,7 @@ def make_app(cfg):
             elif not button.data["http"]:
                 denied = err(403, "Unverschlüsselte Aufrufe sind für den Pushbutton ausgeschaltet")
             if denied is not None:
+                request["denied"] = json.loads(denied.text)["error"]
                 denied.headers.update(CORS)
                 return denied
         if not token or hmac.compare_digest(given, token):
@@ -691,6 +720,7 @@ def make_app(cfg):
         else:
             denied = err(401, "Token falsch oder fehlt")
         if denied is not None:
+            request["denied"] = json.loads(denied.text)["error"]
             denied.headers.update(CORS)
             return denied
         resp = await handler(request)
@@ -786,7 +816,8 @@ def make_app(cfg):
             text = " ".join(t for _, t in fahrplan.overview(datetime.now(timezone.utc)))
         return web.json_response({"ok": True, **button.data, "uses": button.uses, "clips": list_clips(),
                                   "plan": PLAN if speech.voices() else None, "plan_text": text,
-                                  "plan_ready": plan_ready(), "plan_error": fahrplan.error})
+                                  "plan_ready": plan_ready(), "plan_error": fahrplan.error,
+                                  "events": list(presses)})
 
     def plan_ready():
         """Liegt ein vorgelesener Fahrplan bereit? Ein etwas älterer gilt, bis der neue berechnet ist."""
@@ -1422,8 +1453,8 @@ def make_app(cfg):
     app.router.add_get("/admin/guest", guest_get)
     app.router.add_post("/admin/guest", guest_set)
     app.router.add_post("/admin/guest/new", guest_new)
-    app.router.add_route("GET", "/button", press)
-    app.router.add_route("POST", "/button", press)
+    app.router.add_route("GET", "/button", press_logged)
+    app.router.add_route("POST", "/button", press_logged)
     app.router.add_get("/admin/button", button_get)
     app.router.add_post("/admin/button", button_set)
     app.router.add_post("/admin/button/new", button_new)

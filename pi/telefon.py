@@ -70,6 +70,20 @@ BEEP = {payload: _beep(payload) for payload in CODECS}
 SILENCE = {8: b"\xd5" * FRAME, 0: b"\xff" * FRAME}
 
 
+class Journal(collections.deque):
+    """Die letzten Einträge fürs Protokoll in der App, nur im Arbeitsspeicher."""
+
+    def __init__(self):
+        super().__init__(maxlen=EVENTS)
+
+    def note(self, text, merge=True):
+        """Mit merge werden Wiederholungen gezählt statt neu eingetragen."""
+        if merge and self and self[-1]["text"] == text:
+            self[-1].update(time=time.time(), count=self[-1]["count"] + 1)
+        else:
+            self.append({"time": time.time(), "text": text, "count": 1})
+
+
 class SipError(Exception):
     pass
 
@@ -309,16 +323,9 @@ class Phone(asyncio.DatagramProtocol):
         self.serving = set()
         self.transport = None
         self.waiting = {}
-        self.events = collections.deque(maxlen=EVENTS)
+        self.events = Journal()
+        self.note = self.events.note
         self.answers = {}   # Antworten auf Anfragen, falls die Anlage sie wiederholt
-
-    def note(self, text):
-        """Eintrag fürs Protokoll in der App. Wiederholungen werden gezählt statt neu eingetragen."""
-        last = self.events[-1] if self.events else None
-        if last and last["text"] == text:
-            last.update(time=time.time(), count=last["count"] + 1)
-        else:
-            self.events.append({"time": time.time(), "text": text, "count": 1})
 
     def reload(self):
         """Einstellungen haben sich geändert: neu anmelden oder abmelden."""

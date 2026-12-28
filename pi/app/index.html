@@ -34,6 +34,7 @@
   .site + .site { margin-top: 6px; }
   .site label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
   .site .vol { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+  .log { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
   .callvol { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
   .callvol[hidden] { display: none; }
   .callvol input { flex: 1; min-width: 0; accent-color: var(--accent); }
@@ -317,7 +318,7 @@
   </fieldset>
   <fieldset>
     <legend>Protokoll</legend>
-    <ol id="tlog" class="muted" style="list-style:none; margin:0; padding:0; max-height:180px; overflow:auto; overflow-wrap:anywhere"></ol>
+    <ol id="tlog" class="muted log"></ol>
   </fieldset>
   <form id="tform" autocomplete="off">
     <fieldset>
@@ -348,6 +349,10 @@
     <p id="bplan" class="muted" style="margin:8px 0 0; overflow-wrap:anywhere" hidden></p>
     <label class="inline" style="margin-top:8px">Pause nach dem Ton
       <select id="bcool"><option value="0">keine</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
+  </fieldset>
+  <fieldset>
+    <legend>Protokoll</legend>
+    <ol id="blog" class="muted log"></ol>
   </fieldset>
   <label class="inline" style="margin-bottom:10px"><input type="checkbox" id="bhttp"> Auch unverschlüsselt erlauben (http, für ESP32)</label>
   <p id="bhttpinfo" class="muted" style="margin:0 0 12px" hidden>Wer im selben Netz mithört, kann das Token lesen und den Button selbst auslösen. Mehr geht damit nicht. Dagegen hilft «Neues Token machen» oder dieser Schalter.</p>
@@ -713,6 +718,15 @@ $("ptest").onclick = async () => {
 
 // ---------- Admin: Telefon ----------
 let tdata = null;
+function showLog(box, events) {
+  const lines = [...events].reverse().map((e) => {  // Neustes zuoberst. Namen kommen von aussen, darum nur als Text
+    const li = document.createElement("li");
+    li.textContent = `${clock(e.time, true)}  ${e.text}${e.count > 1 ? ` (${e.count}×)` : ""}`;
+    return li;
+  });
+  if (!lines.length) lines.push(Object.assign(document.createElement("li"), { textContent: "Noch nichts passiert." }));
+  box.replaceChildren(...lines);
+}
 function showPhone(d) {
   const first = !tdata || tdata.user !== d.user;
   tdata = d;
@@ -732,13 +746,7 @@ function showPhone(d) {
   if (first) $("tuser").value = d.user;
   $("tpass").placeholder = d.password_set ? "gespeichert" : "";
   $("thang").hidden = !d.calling;
-  const lines = [...d.events].reverse().map((e) => {  // Neustes zuoberst. Namen kommen von aussen, darum nur als Text
-    const li = document.createElement("li");
-    li.textContent = `${clock(e.time, true)}  ${e.text}${e.count > 1 ? ` (${e.count}×)` : ""}`;
-    return li;
-  });
-  if (!lines.length) lines.push(Object.assign(document.createElement("li"), { textContent: "Noch nichts passiert." }));
-  $("tlog").replaceChildren(...lines);
+  showLog($("tlog"), d.events);
 }
 async function phoneApi(path, body) {
   try {
@@ -777,10 +785,14 @@ $("tform").onsubmit = async (e) => {
 
 // ---------- Admin: Pushbutton ----------
 let bdata = null;
-function showButton(d) {
-  bdata = d;
+function showPresses(d) {
+  showLog($("blog"), d.events);
   $("bstate").textContent = (!d.clip ? "Noch kein Ton gewählt. " : d.enabled ? "Eingeschaltet. " : "Ausgeschaltet: Der Button macht nichts. ")
     + `Ausgelöst mit diesem Token: ${d.uses}`;
+}
+function showButton(d) {
+  bdata = d;
+  showPresses(d);
   $("btoggle").textContent = d.enabled ? "Pushbutton ausschalten" : "Pushbutton einschalten";
   $("btoggle").className = "big " + (d.enabled ? "lock" : "free");
   $("btoggle").disabled = !d.clip && !d.enabled;
@@ -818,15 +830,18 @@ async function buttonApi(path, body) {
   }
 }
 $("pushbtn").onclick = async () => { if (await buttonApi("/admin/button")) $("bdlg").showModal(); };
-// Solange der Fahrplan vorbereitet wird, von selbst nachsehen, wann er bereit ist
+// Protokoll aktuell halten und nachsehen, wann der Fahrplan bereit ist. Die Auswahlfelder bleiben sonst unberührt,
+// damit eine offene Liste nicht zuklappt.
 setInterval(async () => {
-  if (!$("bdlg").open || ![bdata.clip, bdata.long].includes(bdata.plan) || bdata.plan_ready) return;
+  if (!$("bdlg").open) return;
   const before = bdata;
   try {
     const d = await api(sites[0], "/admin/button");
-    if (bdata === before) showButton(d);  // inzwischen nichts geändert
+    if (bdata !== before) return;  // inzwischen etwas geändert
+    if (d.plan_ready !== before.plan_ready || d.plan_error !== before.plan_error) showButton(d);
+    else showPresses(d);
   } catch { /* der nächste Versuch folgt */ }
-}, 3000);
+}, 2000);
 $("bclose").onclick = () => $("bdlg").close();
 $("btoggle").onclick = () => buttonApi("/admin/button", { enabled: !bdata.enabled });
 $("bhttp").onchange = () => buttonApi("/admin/button", { http: $("bhttp").checked });
