@@ -10,7 +10,7 @@ App: https://c3dingdong.krokodilbirne.work/app/
 | Pfad | Inhalt |
 |---|---|
 | `pi/intercom.py` | Server (Python, aiohttp) mit HTTP-Schnittstelle und Live-Sprache; Endpunkte stehen oben in der Datei |
-| `pi/tts_worker.py` | Sprachausgabe mit Piper, eine Frauen- und eine Männerstimme, dazu Englisch für Vortragstitel |
+| `pi/tts_worker.py` | Sprachausgabe mit Piper, eine Frauen- und eine Männerstimme, dazu Englisch für den Fahrplan |
 | `pi/app/` | Bedien-App für Handy und Computer |
 | `pi/clips/` | Start-Clips für eine neue Installation |
 | `pi/install.sh` | Installation nach `/opt/intercom`, mit HiFiBerry Amp: `--hifiberry` |
@@ -46,7 +46,8 @@ auf «Transalpin».
 ## Ansagen vor Vorträgen
 
 Unter «Fahrplan» schaltet der Admin automatische Ansagen ein: 10 Minuten vor jedem Vortrag mit Uhrzeit,
-Saal und Titel, englische Titel spricht eine englische Stimme. Vorträge mit gleichem Beginn kommen in einer Ansage. Ist das Horn besetzt, wartet die
+Saal und Titel, auf Englisch mit einer englischen Frauenstimme. Deutsche Titel spricht die
+Männerstimme, gemischte Titel werden aufgeteilt. Vorträge mit gleichem Beginn kommen in einer Ansage. Ist das Horn besetzt, wartet die
 Ansage bis zu 3 Minuten und fällt sonst aus. Der Fahrplan wird alle 10 Minuten neu geladen, Quelle ist
 `FAHRPLAN_URL` in `pi/intercom.py` oder `INTERCOM_FAHRPLAN` in `/etc/default/intercom`.
 
@@ -61,6 +62,13 @@ Speicher des Pi 3. Beim Wechsel der Stimme dauert eine Ansage darum ein paar Sek
   Ein neues Token macht das alte sofort ungültig.
   Mit der Freigabe «Ansagen in Bibliothek speichern» können Gäste Textansagen ablegen: höchstens 20,
   immer mit «Gast» am Anfang. Ersetzen, umbenennen und löschen kann nur der Admin.
+
+- **Pushbutton-Token:** in `/opt/intercom/button.json`, kann nur `/button` aufrufen. Das spielt den Ton,
+  den der Admin unter «Pushbutton» gewählt hat, zum Beispiel für einen Taster mit WLAN:
+  `curl -X POST -H 'X-Token: <TOKEN>' https://<ADRESSE>/button`. Laufende Töne unterbricht er nicht.
+  Beschreibung zum Weitergeben: [docs/pushbutton-api.md](docs/pushbutton-api.md).
+  Statt eines Tons kann er den aktuellen Fahrplan vorlesen: pro Saal den nächsten Vortrag der kommenden 3 Stunden.
+  Die Sprache wird im Voraus berechnet, damit sie beim Drücken sofort kommt.
 
 Hochgeladene Aufnahmen prüft der Server und baut sie neu auf: nur WAV mit 16 Bit, Mono oder Stereo,
 8 bis 48 kHz und höchstens 10 Minuten (Gäste 32 Sekunden). Metadaten werden entfernt.

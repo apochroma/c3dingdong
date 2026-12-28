@@ -98,10 +98,8 @@ def speak(voice, text):
 
 def synthesize(voices, parts, out):
     """Spricht [(Stimme, Text), ...] nacheinander in eine Datei. Alle Stimmen werden gleich laut."""
-    # Nach Stimme sortiert rechnen, damit jede nur einmal geladen wird. Die erste kommt zuletzt dran
-    # und bleibt geladen: Das ist die deutsche, die auch die nächste Textansage braucht.
-    order = list(dict.fromkeys(name for name, _ in parts))
-    order = order[1:] + order[:1]
+    # Nach Stimme sortiert rechnen, damit jede nur einmal geladen wird. Zuerst die, die schon geladen ist.
+    order = sorted(dict.fromkeys(name for name, _ in parts), key=lambda name: name != voices.name)
     done = {}
     for name in order:
         for i, (wanted, text) in enumerate(parts):

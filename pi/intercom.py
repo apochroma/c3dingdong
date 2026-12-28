@@ -25,9 +25,13 @@ HTTP-Schnittstelle (Token per ?token=... oder Header X-Token):
   POST /admin/guest/new     Neues Gäste-Token, das alte gilt sofort nicht mehr
   GET|POST /admin/fahrplan  Automatische Ansagen vor Vorträgen ansehen / ändern
   POST /admin/fahrplan/test Die nächste Vortragsansage jetzt abspielen
+  GET|POST /button          Pushbutton: spielt den im Admin-Bereich gewählten Ton oder liest den Fahrplan vor
+  GET|POST /admin/button    Pushbutton ansehen / ändern (Ton, Pause, ein/aus)
+  POST /admin/button/new    Neues Pushbutton-Token, das alte gilt sofort nicht mehr
 
 Der Token aus der Konfiguration ist der Admin-Token und darf alles. Gäste haben einen
-eigenen Token und dürfen nur, was im Admin-Bereich freigegeben ist.
+eigenen Token und dürfen nur, was im Admin-Bereich freigegeben ist. Der Token des
+Pushbuttons gilt nur für /button.
 
 Konfiguration über Argumente oder Umgebungsvariablen (siehe --help),
 auf dem Pi normalerweise in /etc/default/intercom.
@@ -81,10 +85,22 @@ FAHRPLAN_URL = "https://cfp.cccv.de/40c3/schedule/export/schedule.json"
 FAHRPLAN_LEAD_MIN = 10     # so viele Minuten vor Beginn kommt die Ansage
 FAHRPLAN_LATE_MIN = 3      # ist das Horn besetzt, wird höchstens so lange gewartet, dann fällt sie aus
 FAHRPLAN_PREPARE_S = 150   # so früh wird die Sprache berechnet, damit die Ansage pünktlich kommt
-ENGLISH_VOICE = "en"       # nur für englische Vortragstitel, in der App nicht wählbar
+ENGLISH_VOICE = "en"       # spricht den Fahrplan, in der App nicht wählbar
+GERMAN_VOICE = "mann"      # spricht darin deutsche Titel, gut von der englischen Frauenstimme zu unterscheiden
+# Daran erkennt title_parts(), in welcher Sprache ein Stück eines Titels ist
+GERMAN_WORDS = frozenset("""aber als am an auf aus bei beim das dein dem den der des die ein eine einen einer eines
+    für gegen hat ich im ist kein mit nach oder ohne sich sind tag über um und unser unter vom von vor war warum was wen
+    wer wie wir wird wohin zu zum zur zwischen""".split())
+ENGLISH_WORDS = frozenset("""and are at by ceremony did do facing for from hacking how is it jeopardy lightning my nightmares not of on
+    our responsible security talks the their this to we what when where who why with you your""".split())
 FAHRPLAN_FETCH_S = 600     # Fahrplan so oft neu laden, Vorträge werden oft verschoben
 FAHRPLAN_RETRY_S = 60
 FAHRPLAN_BYTES = 10_000_000
+PLAN = "@fahrplan"         # Auswahl beim Pushbutton: Fahrplan vorlesen. Als Name eines Tons nicht möglich
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December")
+PLAN_HOURS = 3             # so weit voraus liest der Pushbutton vor
+PLAN_LATE_MIN = 5          # so lange nach Beginn wird ein Vortrag noch genannt
 GUEST_TALK_S = 20          # so lange darf ein Gast am Stück live sprechen
 GUEST_MESSAGE_S = 32       # längste Sprachnachricht eines Gasts, die App nimmt höchstens 30 s auf
 GUEST_CLIP_PREFIX = "Gast_"  # daran erkennt man Ansagen, die Gäste gespeichert haben
@@ -100,21 +116,22 @@ log = logging.getLogger("intercom")
 class Guest:
     """Gäste-Zugang: Token, Freigaben und Pause, gespeichert als JSON."""
 
+    LABEL = "Gäste-Zugang"
     FLAGS = ("enabled", "play", "speak", "save", "voice")
+    # Beim ersten Start gesperrt: Freigeben ist eine bewusste Entscheidung im Admin-Bereich
+    DEFAULTS = {"enabled": False, "play": True, "speak": True, "save": False, "voice": False, "cooldown": 10}
 
     def __init__(self, path):
         self.path = path
         self.uses = 0
-        # Beim ersten Start gesperrt: Freigeben ist eine bewusste Entscheidung im Admin-Bereich
-        self.data = {"token": secrets.token_urlsafe(12), "enabled": False,
-                     "play": True, "speak": True, "save": False, "voice": False, "cooldown": 10}
+        self.data = {"token": secrets.token_urlsafe(12), **self.DEFAULTS}
         try:
             saved = json.loads(path.read_text())
             self.data.update({k: v for k, v in saved.items() if k in self.data})
         except FileNotFoundError:
             self.save()
         except (OSError, ValueError, AttributeError) as e:
-            log.warning("Gäste-Zugang nicht lesbar, bleibt gesperrt: %s", e)
+            log.warning("%s nicht lesbar, bleibt gesperrt: %s", self.LABEL, e)
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -129,6 +146,8 @@ class Guest:
             if key in self.FLAGS and isinstance(value, bool):
                 data[key] = value
             elif key == "cooldown" and type(value) is int and 0 <= value <= 3600:
+                data[key] = value
+            elif key == "clip" and key in data and isinstance(value, str) and (value == PLAN or CLIP_NAME.match(value)):
                 data[key] = value
             else:
                 raise ValueError(f"Ungültige Einstellung: {key}")
@@ -148,12 +167,45 @@ class Guest:
         return hmac.compare_digest(given, self.data["token"].encode())
 
 
+class Button(Guest):
+    """Pushbutton: eigenes Token, das nur den hier gewählten Ton oder den Fahrplan abspielen kann."""
+
+    LABEL = "Pushbutton"
+    FLAGS = ("enabled",)
+    DEFAULTS = {"enabled": False, "clip": None, "cooldown": 5}
+
+    def set_clip(self, name):
+        self.data = {**self.data, "clip": name}
+        self.save()
+
+
 def spoken_text(text):
     """Macht aus beliebigem Text eine Zeile zum Vorlesen, mit Satzzeichen am Ende jeder Zeile."""
     # [[ ]] wäre für Piper Lautschrift. Zeilenenden ohne Satzzeichen werden zu einer Pause.
     text = text.replace("[[", " ").replace("]]", " ")
     lines = [" ".join(part.split()) for part in text.splitlines()]
     return " ".join(part if part[-1] in ".!?:;," else part + "." for part in lines if part)
+
+
+def title_parts(title, language):
+    """Teilt einen Titel in [(Sprache, Text), ...].
+
+    Der Fahrplan nennt nur die Sprache des Vortrags. Deutsche Vorträge haben oft englische oder
+    gemischte Titel wie «Hack the Flush – warum wir ...». Im Zweifel gilt die Angabe im Fahrplan.
+    """
+    if language == "en":
+        return [("en", title)]
+    pieces = [p for p in re.split(r"(?<=[:?!…])\s+|(?<=\.\.\.)\s+|\s+[-–—]\s+", title) if p]
+    found = []
+    for piece in pieces:
+        words = set(re.findall(r"[^\W\d_]+", piece.lower().replace("best of", "")))
+        german = words & GERMAN_WORDS or re.search("[äöüß]", piece.lower())
+        found.append("de" if german else "en" if words & ENGLISH_WORDS else None)
+    if "en" not in found:
+        return [("de", title)]
+    if "de" not in found and len(pieces) - found.count("en") <= 1:
+        return [("en", title)]  # höchstens ein Stück ohne Hinweis, zum Beispiel «40C3:»
+    return [(language or "de", piece) for language, piece in zip(found, pieces)]
 
 
 class Fahrplan:
@@ -167,7 +219,7 @@ class Fahrplan:
         self.loaded = None   # wann zuletzt geladen (time.time)
         self.error = None
         # muted statt einer Liste erlaubter Säle: ein neuer Saal wird so von selbst angesagt
-        self.data = {"enabled": False, "voice": "frau", "muted": []}
+        self.data = {"enabled": False, "muted": []}
         try:
             saved = json.loads(path.read_text())
             self.data = self.checked({k: v for k, v in saved.items() if k in self.data})
@@ -180,7 +232,6 @@ class Fahrplan:
         data = dict(self.data)
         for key, value in new.items():
             if (key == "enabled" and isinstance(value, bool)
-                    or key == "voice" and value in ("frau", "mann")
                     or key == "muted" and isinstance(value, list) and len(value) <= 100
                     and all(isinstance(v, str) and len(v) <= 60 for v in value)):
                 data[key] = value
@@ -244,16 +295,14 @@ class Fahrplan:
         return list(found.items())
 
     @staticmethod
-    def parts(start, talks, minutes):
-        """Die Ansage als [(Sprache, Text), ...]: Englische Titel spricht die englische Stimme."""
-        clock = f"{start.hour} Uhr" + (f" {start.minute}" if start.minute else "")
-        when = "In einer Minute" if minutes == 1 else f"In {minutes} Minuten"
-        if len(talks) == 1:
-            raw = [("de", f"{when}, um {clock}, im Saal {talks[0][0]}:"), (talks[0][2], talks[0][1])]
-        else:
-            raw = [("de", f"{when}, um {clock}, beginnen {len(talks)} Vorträge")]
-            for room, title, language in talks:
-                raw += [("de", f"Im Saal {room}:"), (language, title)]
+    def clock(start):
+        """Uhrzeit auf Englisch. «14:00» würde die Stimme als «fourteen zero zero» lesen."""
+        minute = f":{start.minute:02}" if start.minute else ""
+        return f"{start.hour % 12 or 12}{minute} {'AM' if start.hour < 12 else 'PM'}"
+
+    @staticmethod
+    def spoken(raw):
+        """Macht [(Sprache, Text), ...] sprechbar und fasst Nachbarn in derselben Sprache zusammen."""
         joined = []
         for language, text in raw:
             text = spoken_text(text)
@@ -264,8 +313,40 @@ class Fahrplan:
         return joined
 
     @staticmethod
-    def text(start, talks, minutes):
-        return " ".join(text for _, text in Fahrplan.parts(start, talks, minutes))
+    def announcement(start, talks, minutes):
+        """Die Ansage vor einem oder mehreren Vorträgen als [(Sprache, Text), ...], auf Englisch bis auf die Titel."""
+        when = f"In {minutes} minute{'' if minutes == 1 else 's'}, at {Fahrplan.clock(start)}"
+        if len(talks) == 1:
+            room, title, language = talks[0]
+            return Fahrplan.spoken([("en", f"{when}, in room {room}:"), *title_parts(title, language)])
+        raw = [("en", f"{when}, {len(talks)} talks begin")]
+        for room, title, language in talks:
+            raw += [("en", f"In room {room}:"), *title_parts(title, language)]
+        return Fahrplan.spoken(raw)
+
+    def overview(self, now):
+        """Was der Pushbutton vorliest, als [(Sprache, Text), ...]: pro Saal der nächste Vortrag.
+
+        Ohne Angaben wie «in 5 minutes», damit die berechnete Sprache länger gültig bleibt.
+        """
+        slots = self.slots(now - timedelta(minutes=PLAN_LATE_MIN))
+        if not slots:
+            return [("en", "There are no more talks in the schedule.")]
+        # Läuft in den nächsten Stunden nichts, zum Beispiel nachts: der nächste Beginn
+        near = [s for s in slots if s[0] <= now + timedelta(hours=PLAN_HOURS)] or slots[:1]
+        raw, seen = [("en", "Upcoming talks")], set()
+        for start, talks in near:
+            when = f"At {self.clock(start)}"
+            days = (start.date() - now.astimezone(start.tzinfo).date()).days
+            if days:
+                when = ("Tomorrow" if days == 1 else f"On {MONTHS[start.month - 1]} {start.day}") + f" at {self.clock(start)}"
+            for room, title, language in talks:
+                if room not in seen:
+                    seen.add(room)
+                    raw += [("en", f"{when}, in room {room}:" if when else f"In room {room}:"),
+                            *title_parts(title, language)]
+                    when = None
+        return self.spoken(raw)
 
 
 class Player:
@@ -445,10 +526,13 @@ def make_app(cfg):
              "guest_ws": None}     # Live-Verbindung eines Gasts
     state_file = Path(cfg.state)
     guest = Guest(state_file.with_name("guest.json"))
+    button = Button(state_file.with_name("button.json"))
     message_file = state_file.with_name("message.wav")
     speech_file = state_file.with_name("speech.wav")
     fahrplan = Fahrplan(state_file.with_name("fahrplan.json"), cfg.fahrplan)
     fahrplan_file = state_file.with_name("vortrag.wav")
+    button_file = state_file.with_name("knopf.wav")
+    plan = {"key": None, "wav": None, "until": None}  # vorbereiteter Fahrplan für den Pushbutton
     speech = Speech(Path(cfg.tts), state_file.with_name("tts.wav"))
     token = cfg.token.encode()
 
@@ -520,6 +604,12 @@ def make_app(cfg):
                 denied = err(403, "Das ist für Gäste nicht freigegeben")
             elif request.can_read_body and (request.content_length is None or request.content_length > GUEST_BODY):
                 denied = err(413, "Das ist für Gäste zu lang")
+        elif button.matches(given):
+            request["role"] = "button"
+            if request.path != "/button":
+                denied = err(403, "Dieses Token kann nur den Pushbutton auslösen")
+            elif not button.data["enabled"]:
+                denied = err(403, "Der Pushbutton ist ausgeschaltet")
         else:
             denied = err(401, "Token falsch oder fehlt")
         if denied is not None:
@@ -577,6 +667,87 @@ def make_app(cfg):
         await player.play_files([path], f"clip:{name}")
         log.info("Clip %s%s", name, " (Gast)" if is_guest(request) else "")
         return web.json_response({"ok": True, "playing": name})
+
+    async def press(request):
+        """Pushbutton gedrückt. Der Ton steht fest, eine Angabe in der Anfrage wird nicht beachtet."""
+        name = button.data["clip"]
+        path = clips / f"{name}.wav"
+        if name == PLAN:
+            if not plan_ready():
+                return err(503, "Der Fahrplan wird gerade vorbereitet, bitte kurz warten")
+        elif not name or not path.is_file():
+            return err(404, "Für den Pushbutton ist kein Ton gewählt")
+        if not horn_free():
+            return err(409, "Es läuft gerade etwas, bitte kurz warten")
+        if player.kind == "button" and player.ended is not None:  # der letzte Ton kam vom Pushbutton
+            left = button.data["cooldown"] - (time.monotonic() - player.ended)
+            if left > 0:
+                return err(429, f"Kurze Pause: in {int(left) + 1} Sekunden geht es weiter")
+        new_request()
+        state["by_guest"] = False
+        state["preparing"] += 1  # ein prellender Taster darf nicht zweimal auslösen
+        try:
+            if name == PLAN:
+                await play_once(button_file, plan["wav"], "button")
+            else:
+                await player.play_files([path], "button")
+        finally:
+            state["preparing"] -= 1
+        button.uses += 1
+        log.info("Pushbutton: %s", name)
+        return web.json_response({"ok": True, "playing": name})
+
+    def button_info():
+        text = None
+        if fahrplan.loaded:
+            text = " ".join(t for _, t in fahrplan.overview(datetime.now(timezone.utc)))
+        return web.json_response({"ok": True, **button.data, "uses": button.uses, "clips": list_clips(),
+                                  "plan": PLAN if speech.voices() else None, "plan_text": text,
+                                  "plan_ready": plan_ready(), "plan_error": fahrplan.error})
+
+    def plan_ready():
+        """Liegt ein vorgelesener Fahrplan bereit? Ein etwas älterer gilt, bis der neue berechnet ist."""
+        return plan["wav"] is not None and datetime.now(timezone.utc) < plan["until"]
+
+    async def button_loop():
+        """Berechnet den Fahrplan für den Pushbutton im Voraus: Auf dem Pi dauert das bis zu einer Minute."""
+        while True:
+            await asyncio.sleep(1)
+            if button.data["clip"] != PLAN or not fahrplan.loaded:
+                continue
+            try:
+                now = datetime.now(timezone.utc)
+                key = voiced(fahrplan.overview(now))
+                if key != plan["key"]:
+                    wav = await speech.wav_parts(key)
+                    plan.update(key=key, wav=wav)
+                plan["until"] = now + timedelta(minutes=5)
+            except Exception as e:  # später noch einmal versuchen
+                log.warning("Fahrplan für den Pushbutton: %r", e)
+                await asyncio.sleep(FAHRPLAN_RETRY_S)
+
+    async def button_get(request):
+        return button_info()
+
+    async def button_set(request):
+        try:
+            new = dict(await request.json())
+            clip = new.get("clip", button.data["clip"])
+            if clip == PLAN:
+                if not speech.voices():
+                    return err(501, "Die Sprachausgabe ist auf diesem Pi nicht installiert")
+            elif ("clip" in new or new.get("enabled")) and clip not in list_clips():
+                return err(400, "Bitte zuerst einen Ton aus der Bibliothek wählen")
+            button.change(new)
+        except (ValueError, TypeError) as e:
+            return err(400, str(e) or "Ungültige Anfrage")
+        log.info("Pushbutton: %s", {k: v for k, v in button.data.items() if k != "token"})
+        return button_info()
+
+    async def button_new(request):
+        button.renew()
+        log.info("Pushbutton: neues Token")
+        return button_info()
 
     async def stop(request):
         if state["guest_ws"] is not None and not is_guest(request):
@@ -717,14 +888,20 @@ def make_app(cfg):
     def horn_free():
         return not (state["talking"] or player.busy or state["preparing"])
 
+    def voiced(parts):
+        """[(Sprache, Text), ...] zu [[Stimme, Text], ...]. Fehlt eine Stimme, spricht die andere alles."""
+        german, english = GERMAN_VOICE, ENGLISH_VOICE
+        installed = speech.installed()
+        if english not in installed:
+            english = german
+        elif german not in installed:
+            german = english
+        return [[english if language == "en" else german, text] for language, text in parts]
+
     async def announce(start, talks, now=None):
         """Sagt Vorträge an, sobald das Horn frei ist. False, wenn es dafür zu spät wurde."""
         async def prepared(minutes):
-            german = fahrplan.data["voice"]
-            english = ENGLISH_VOICE if ENGLISH_VOICE in speech.installed() else german
-            return minutes, await speech.wav_parts(
-                [[english if language == "en" else german, text]
-                 for language, text in Fahrplan.parts(start, talks, minutes)])
+            return minutes, await speech.wav_parts(voiced(Fahrplan.announcement(start, talks, minutes)))
 
         due = start - timedelta(minutes=FAHRPLAN_LEAD_MIN)
         latest = due + timedelta(minutes=FAHRPLAN_LATE_MIN)
@@ -753,12 +930,14 @@ def make_app(cfg):
         next_fetch = 0
         while True:
             await asyncio.sleep(1)
-            if not fahrplan.data["enabled"]:
+            if not fahrplan.data["enabled"] and button.data["clip"] != PLAN:
                 continue
             try:
                 if time.monotonic() >= next_fetch:
                     ok = await fahrplan.fetch()
                     next_fetch = time.monotonic() + (FAHRPLAN_FETCH_S if ok else FAHRPLAN_RETRY_S)
+                if not fahrplan.data["enabled"]:
+                    continue
                 now = datetime.now(timezone.utc)
                 lead = timedelta(minutes=FAHRPLAN_LEAD_MIN)
                 done = {key for key in done if key[0] > now}
@@ -782,7 +961,7 @@ def make_app(cfg):
             "loaded": fahrplan.loaded, "minutes": FAHRPLAN_LEAD_MIN,
             "next": [{"at": (start - timedelta(minutes=FAHRPLAN_LEAD_MIN)).strftime("%H:%M"),
                       "day": (start - timedelta(minutes=FAHRPLAN_LEAD_MIN)).strftime("%d.%m."),
-                      "text": Fahrplan.text(start, talks, FAHRPLAN_LEAD_MIN)} for start, talks in upcoming]})
+                      "text": " ".join(t for _, t in Fahrplan.announcement(start, talks, FAHRPLAN_LEAD_MIN))} for start, talks in upcoming]})
 
     async def fahrplan_get(request):
         if fahrplan.loaded is None or time.time() - fahrplan.loaded > FAHRPLAN_FETCH_S:
@@ -814,7 +993,7 @@ def make_app(cfg):
         return web.json_response({"ok": True})
 
     async def start_fahrplan(app):
-        app["fahrplan"] = asyncio.create_task(fahrplan_loop())
+        app["fahrplan"] = asyncio.gather(fahrplan_loop(), button_loop())
 
     async def stop_fahrplan(app):
         app["fahrplan"].cancel()
@@ -873,6 +1052,8 @@ def make_app(cfg):
         if target.exists():
             return err(409, f"Der Name '{to}' ist schon vergeben")
         path.rename(target)
+        if button.data["clip"] == name:
+            button.set_clip(to)
         return web.json_response({"ok": True, "clips": list_clips()})
 
     async def delete(request):
@@ -881,6 +1062,8 @@ def make_app(cfg):
         if not CLIP_NAME.match(name) or not path.is_file():
             return err(404, "Clip nicht gefunden")
         path.unlink()
+        if button.data["clip"] == name:  # ein neuer Ton mit demselben Namen soll nicht von selbst gelten
+            button.set_clip(None)
         return web.json_response({"ok": True, "clips": list_clips()})
 
     async def set_mixer(value):
@@ -1067,6 +1250,11 @@ def make_app(cfg):
     app.router.add_get("/admin/guest", guest_get)
     app.router.add_post("/admin/guest", guest_set)
     app.router.add_post("/admin/guest/new", guest_new)
+    app.router.add_route("GET", "/button", press)
+    app.router.add_route("POST", "/button", press)
+    app.router.add_get("/admin/button", button_get)
+    app.router.add_post("/admin/button", button_set)
+    app.router.add_post("/admin/button/new", button_new)
     app.router.add_get("/admin/fahrplan", fahrplan_get)
     app.router.add_post("/admin/fahrplan", fahrplan_set)
     app.router.add_post("/admin/fahrplan/test", fahrplan_test)

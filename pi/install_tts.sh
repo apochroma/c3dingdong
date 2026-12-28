@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installiert die Sprachausgabe Piper mit einer Frauen- und einer Männerstimme,
-# dazu eine englische Stimme für englische Vortragstitel.
+# dazu eine englische Stimme für den Fahrplan.
 # Wird von install.sh aufgerufen: bash install_tts.sh /opt/intercom/tts
 set -euo pipefail
 DIR="$1"
@@ -39,4 +39,4 @@ stimme frau de_DE kerstin  c56d70475fb99248a20e60dafbcd107475e60d7e01deec18ba652
 stimme mann de_DE thorsten fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f e5bb7410dcbbcc0be6f4544f6bc66612b315ab5cb3099ec44bb46d860bc7cca9
 stimme en en_GB cori 2e0a55e140de672aa19b182602b407607bd2e6c35fc6020c0b1516053c02e995 7204f5ead17759278419129290e51ebb414f09f7ac6cd0e567532592956bbbac
 "$DIR/venv/bin/python" -c "import numpy, piper_tts"
-echo "   Sprachausgabe bereit: Frauen- und Männerstimme, Englisch für Vortragstitel"
+echo "   Sprachausgabe bereit: Frauen- und Männerstimme, Englisch für den Fahrplan"

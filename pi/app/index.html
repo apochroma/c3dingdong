@@ -96,14 +96,14 @@
   body.guest .clip .go { border-radius: 8px; }
   #welcome { border-color: var(--accent); }
   #welcome p { margin: 0; }
-  :is(#gdlg, #pdlg) .big { width: 100%; font-weight: 700; min-height: 52px; margin-bottom: 14px; }
-  :is(#gdlg, #pdlg) .big.lock { background: var(--live); border-color: #ff8a8d; color: #fff; }
-  :is(#gdlg, #pdlg) .big.free { background: #1d3a2a; border-color: #2b6a45; }
-  :is(#gdlg, #pdlg) fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 14px; padding: 10px 12px; }
-  :is(#gdlg, #pdlg) legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
-  :is(#gdlg, #pdlg) label.inline { color: var(--text); font-size: 15px; min-height: 32px; margin: 0; }
-  :is(#gdlg, #pdlg) input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
-  #gdlg select { font: inherit; color: var(--text); background: #0f1317; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  :is(#gdlg, #pdlg, #bdlg) .big { width: 100%; font-weight: 700; min-height: 52px; margin-bottom: 14px; }
+  :is(#gdlg, #pdlg, #bdlg) .big.lock { background: var(--live); border-color: #ff8a8d; color: #fff; }
+  :is(#gdlg, #pdlg, #bdlg) .big.free { background: #1d3a2a; border-color: #2b6a45; }
+  :is(#gdlg, #pdlg, #bdlg) fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 14px; padding: 10px 12px; }
+  :is(#gdlg, #pdlg, #bdlg) legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
+  :is(#gdlg, #pdlg, #bdlg) label.inline { color: var(--text); font-size: 15px; min-height: 32px; margin: 0; }
+  :is(#gdlg, #pdlg, #bdlg) input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  :is(#gdlg, #bdlg) select { font: inherit; color: var(--text); background: #0f1317; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
   #prooms { display: flex; flex-wrap: wrap; gap: 0 18px; }
   #pnext p { margin: 6px 0; font-size: 14px; overflow-wrap: anywhere; }
   #gnew { color: #ff8a8d; }
@@ -122,7 +122,7 @@
   @media (max-width: 760px) {
     header { padding: calc(12px + env(safe-area-inset-top)) 16px 12px; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
     header h1 { flex: 1 1 100%; }
-    header .right { margin-left: 0; }
+    header .right { margin-left: 0; flex-wrap: wrap; }
     main { gap: 12px; padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
     .stack { gap: 12px; }
     #clips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -137,6 +137,7 @@
   <span class="hint desk">Leertaste halten = sprechen · 1–9 = Clip · Esc = Stopp</span>
   <div class="right">
     <button id="planbtn" class="adm" hidden>Fahrplan</button>
+    <button id="pushbtn" class="adm" hidden>Pushbutton</button>
     <button id="adminbtn" class="adm" hidden>Gäste-Zugang</button>
     <button id="logout" hidden>Abmelden</button>
   </div>
@@ -292,6 +293,31 @@
   </div>
 </dialog>
 
+<dialog id="bdlg">
+  <h2>Pushbutton</h2>
+  <p id="bstate" class="muted" role="status" style="margin:0 0 12px"></p>
+  <button type="button" id="btoggle" class="big"></button>
+  <fieldset>
+    <legend>Beim Drücken</legend>
+    <label for="bclip">Das abspielen</label>
+    <select id="bclip" style="width:100%"></select>
+    <p id="bplan" class="muted" style="margin:8px 0 0; overflow-wrap:anywhere" hidden></p>
+    <label class="inline" style="margin-top:8px">Pause nach dem Ton
+      <select id="bcool"><option value="0">keine</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
+  </fieldset>
+  <label for="blink">Adresse für den Button (GET oder POST)</label>
+  <input type="text" id="blink" readonly>
+  <p class="muted" style="margin:0 0 12px">Jeder Aufruf dieser Adresse löst den Ton aus, auch im Browser. Mit dem Token darin geht sonst nichts.</p>
+  <div class="row" style="margin-bottom:14px">
+    <button type="button" id="bcopy">Adresse kopieren</button>
+    <button type="button" id="btest">Jetzt auslösen</button>
+  </div>
+  <div class="row">
+    <button type="button" id="bnew" style="color:#ff8a8d">Neues Token machen</button>
+    <button type="button" id="bclose" style="margin-left:auto">Schliessen</button>
+  </div>
+</dialog>
+
 <div id="toasts"></div>
 
 <script src="config.js"></script>
@@ -409,7 +435,7 @@ function renderSites() {
     if (s.online) {
       sub = "bereit";
       if (s.info.talking) sub = "live";
-      else if (s.info.playing) sub = "spielt " + ({ message: "Sprachnachricht", speech: "Textansage", vortrag: "Vortragsansage" }[s.info.playing] || s.info.playing.replace(/^clip:/, ""));
+      else if (s.info.playing) sub = "spielt " + ({ message: "Sprachnachricht", speech: "Textansage", vortrag: "Vortragsansage", button: "Pushbutton" }[s.info.playing] || s.info.playing.replace(/^clip:/, ""));
     }
     s.el.row.classList.toggle("sel", s.selected);
     s.el.check.checked = s.selected;
@@ -433,6 +459,7 @@ function applyRole(info) {
   guestMode = info.role === "guest";
   document.body.classList.toggle("guest", guestMode);
   $("planbtn").hidden = info.role !== "admin";
+  $("pushbtn").hidden = info.role !== "admin";
   $("adminbtn").hidden = info.role !== "admin";
   $("nomic").hidden = mic || !can.voice;
   if (!can.voice) { if (rec) stopRec(); endTalk(); }
@@ -599,6 +626,70 @@ $("ptest").onclick = async () => {
     toast("Vortragsansage läuft", "ok");
   } catch (e) { toast("Fahrplan: " + e.message, "err"); }
   $("ptest").disabled = false;
+};
+
+// ---------- Admin: Pushbutton ----------
+let bdata = null;
+function showButton(d) {
+  bdata = d;
+  $("bstate").textContent = (!d.clip ? "Noch kein Ton gewählt. " : d.enabled ? "Eingeschaltet. " : "Ausgeschaltet: Der Button macht nichts. ")
+    + `Ausgelöst mit diesem Token: ${d.uses}`;
+  $("btoggle").textContent = d.enabled ? "Pushbutton ausschalten" : "Pushbutton einschalten";
+  $("btoggle").className = "big " + (d.enabled ? "lock" : "free");
+  $("btoggle").disabled = !d.clip && !d.enabled;
+  $("btest").disabled = !d.clip;
+  const none = new Option("Ton wählen …", "");
+  none.disabled = true;
+  const plan = d.plan ? [new Option("Aktueller Fahrplan, vorgelesen", d.plan)] : [];
+  $("bclip").replaceChildren(none, ...plan, ...d.clips.map((c) => new Option(pretty(c), c)));
+  $("bclip").value = d.clip || "";
+  const reads = !!d.plan && d.clip === d.plan;
+  $("bplan").hidden = !reads;
+  $("bplan").textContent = d.plan_ready ? `Liest vor: ${d.plan_text}`
+    : d.plan_error ? `Der Fahrplan konnte nicht geladen werden: ${d.plan_error}`
+    : "Der Fahrplan wird vorbereitet. Das dauert etwa eine Minute …";
+  if (reads && !d.plan_ready) $("btest").disabled = true;
+  $("bcool").value = String(d.cooldown);
+  $("blink").value = `${new URL("../button", location.href).href}?token=${d.token}`;
+}
+async function buttonApi(path, body) {
+  try {
+    showButton(await api(sites[0], path, body ? postJson(body) : {}));
+    return true;
+  } catch (e) {
+    toast("Pushbutton: " + e.message, "err");
+    if (bdata) showButton(bdata);
+    return false;
+  }
+}
+$("pushbtn").onclick = async () => { if (await buttonApi("/admin/button")) $("bdlg").showModal(); };
+// Solange der Fahrplan vorbereitet wird, von selbst nachsehen, wann er bereit ist
+setInterval(async () => {
+  if (!$("bdlg").open || bdata.clip !== bdata.plan || bdata.plan_ready) return;
+  const before = bdata;
+  try {
+    const d = await api(sites[0], "/admin/button");
+    if (bdata === before) showButton(d);  // inzwischen nichts geändert
+  } catch { /* der nächste Versuch folgt */ }
+}, 3000);
+$("bclose").onclick = () => $("bdlg").close();
+$("btoggle").onclick = () => buttonApi("/admin/button", { enabled: !bdata.enabled });
+$("bclip").onchange = () => buttonApi("/admin/button", { clip: $("bclip").value });
+$("bcool").onchange = () => buttonApi("/admin/button", { cooldown: Number($("bcool").value) });
+$("btest").onclick = async () => {
+  try {
+    await api(sites[0], "/button", { method: "POST" });
+    toast(bdata.clip === bdata.plan ? "Der Fahrplan wird vorgelesen" : `„${pretty(bdata.clip)}“ läuft`, "ok");
+    buttonApi("/admin/button");
+  } catch (e) { toast("Pushbutton: " + e.message, "err"); }
+};
+$("bnew").onclick = async () => {
+  if (!confirm("Neues Token machen? Die bisherige Adresse funktioniert dann sofort nicht mehr.")) return;
+  if (await buttonApi("/admin/button/new", {})) toast("Neues Token ist aktiv. Bitte die neue Adresse im Button eintragen.", "ok");
+};
+$("bcopy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("blink").value); toast("Adresse kopiert", "ok"); }
+  catch { $("blink").select(); toast("Bitte die markierte Adresse von Hand kopieren.", "err"); }
 };
 
 $("gclose").onclick = () => $("gdlg").close();

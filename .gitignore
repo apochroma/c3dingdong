@@ -1,6 +1,7 @@
 # Geheimnisse und Zustand vom Pi, gehören nie ins Repo
 default-intercom
 guest.json
+button.json
 *.env
 ddns-key.sh
 wg*.conf
