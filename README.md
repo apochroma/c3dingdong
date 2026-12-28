@@ -75,6 +75,7 @@ Speicher des Pi 3. Beim Wechsel der Stimme dauert eine Ansage darum ein paar Sek
   `curl -X POST -H 'X-Token: <TOKEN>' https://<ADRESSE>/button`. Laufende Töne unterbricht er nicht.
   Beschreibung zum Weitergeben: [docs/pushbutton-api.md](docs/pushbutton-api.md).
   Statt eines Tons kann er den aktuellen Fahrplan vorlesen: pro Saal den nächsten Vortrag der kommenden 3 Stunden.
+  Für langes Drücken (`/button?press=long`) lässt sich ein eigener Ton wählen.
   Die Sprache wird im Voraus berechnet, damit sie beim Drücken sofort kommt.
 
 Hochgeladene Aufnahmen prüft der Server und baut sie neu auf: nur WAV mit 16 Bit, Mono oder Stereo,

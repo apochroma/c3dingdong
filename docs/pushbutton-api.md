@@ -10,8 +10,11 @@ POST https://c3dingdong.krokodilbirne.work/button
 X-Token: <TOKEN>
 ```
 
+- **Lang gedrückt:** `POST /button?press=long`. Ohne Angabe oder mit `press=short` gilt der Druck als kurz.
+  Ab wann ein Druck lang ist, entscheidet der Button. Empfohlen ist 1 Sekunde.
 - Kein Body, keine weiteren Parameter.
-- Geräte, die keine Header setzen können, hängen den Token an: `/button?token=<TOKEN>`. `GET` geht auch.
+- Geräte, die keine Header setzen können, hängen den Token an: `/button?token=<TOKEN>`,
+  lang gedrückt `/button?token=<TOKEN>&press=long`. `GET` geht auch.
 - Den Token bekommst du separat. Er kann nur diesen Button auslösen. Bitte nicht in öffentlichen Code
   oder in einen Chat stellen.
 - Nur HTTPS verwenden. Aufrufe über `http://` werden umgeleitet, der Token wäre dabei schon unverschlüsselt gesendet.
@@ -36,9 +39,10 @@ er kann sich ändern. Bitte nur den Statuscode auswerten:
 | Status | Bedeutung | Was der Button tun soll |
 |---|---|---|
 | 200 | Wird abgespielt | Bestätigen, z. B. LED grün |
+| 400 | `press` ist weder `short` noch `long` | Fehler im Code beheben |
 | 401 | Token falsch oder ersetzt | Neuen Token besorgen |
 | 403 | Button im Admin-Bereich ausgeschaltet | Beim Admin melden |
-| 404 | Kein Ton gewählt | Beim Admin melden |
+| 404 | Für kurzes oder langes Drücken ist kein Ton gewählt | Beim Admin melden |
 | 409 | Am Horn läuft gerade etwas | Später nochmals drücken |
 | 429 | Pause nach dem letzten Ton (Standard 5 s) | Später nochmals drücken |
 | 503 | Fahrplan wird noch vorbereitet | Nach etwa einer Minute nochmals drücken |
@@ -47,7 +51,8 @@ Andere Codes ab 500 (z. B. 502): Der Lautsprecher ist gerade nicht erreichbar.
 
 ## Regeln für den Button
 
-- **Pro Druck genau eine Anfrage**, auch bei gehaltenem Taster. Taster entprellen.
+- **Pro Druck genau eine Anfrage**, kurz oder lang, nie beides. Taster entprellen.
+- Kurz beim Loslassen senden, lang sofort nach 1 Sekunde Halten. Beim Loslassen danach nichts mehr senden.
 - **Nie automatisch wiederholen**, auch nicht nach einem Timeout: Der Ton kann trotzdem gestartet sein.
 - Timeout 10 Sekunden.
 - Nicht regelmässig abfragen, ob der Dienst läuft. Jeder Aufruf löst aus.
@@ -55,7 +60,10 @@ Andere Codes ab 500 (z. B. 502): Der Lautsprecher ist gerade nicht erreichbar.
 ## Beispiel: curl
 
 ```bash
+# kurz
 curl -X POST -H "X-Token: <TOKEN>" https://c3dingdong.krokodilbirne.work/button
+# lang
+curl -X POST -H "X-Token: <TOKEN>" "https://c3dingdong.krokodilbirne.work/button?press=long"
 ```
 
 ## Beispiel: ESP32 (Arduino)
@@ -72,6 +80,7 @@ const char* WLAN_PASSWORT = "...";
 const char* TOKEN = "...";
 const char* ADRESSE = "https://c3dingdong.krokodilbirne.work/button";
 const int TASTER = 4;
+const unsigned long LANG_MS = 1000;  // ab dann gilt der Druck als lang
 
 // ISRG Root X1 (Let's Encrypt): Damit geht der Token nur an den echten Server
 const char* ROOT_CA = R"PEM(
@@ -108,14 +117,14 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----
 )PEM";
 
-void ausloesen() {
+void ausloesen(bool lang) {
   if (WiFi.status() != WL_CONNECTED) { Serial.println("Kein WLAN"); return; }
   WiFiClientSecure client;
   client.setCACert(ROOT_CA);
   HTTPClient http;
   http.setConnectTimeout(10000);
   http.setTimeout(10000);
-  if (!http.begin(client, ADRESSE)) return;
+  if (!http.begin(client, String(ADRESSE) + (lang ? "?press=long" : ""))) return;
   http.addHeader("X-Token", TOKEN);
   int status = http.POST("");
   Serial.printf("Status %d\n", status);  // 200 = Ton läuft, negativ = keine Verbindung
@@ -129,13 +138,23 @@ void setup() {
 }
 
 void loop() {
-  static bool vorher = HIGH;
-  bool jetzt = digitalRead(TASTER);
-  if (jetzt != vorher) {
+  static bool gedrueckt = false, gesendet = false;
+  static unsigned long seit = 0;
+  bool jetzt = digitalRead(TASTER) == LOW;
+  if (jetzt != gedrueckt) {
     delay(30);  // entprellen
-    jetzt = digitalRead(TASTER);
-    if (jetzt == LOW && vorher == HIGH) ausloesen();
-    vorher = jetzt;
+    if ((digitalRead(TASTER) == LOW) != jetzt) return;
+    gedrueckt = jetzt;
+    if (gedrueckt) {
+      seit = millis();
+      gesendet = false;
+    } else if (!gesendet) {
+      ausloesen(false);  // vor Ablauf losgelassen: kurz
+    }
+  }
+  if (gedrueckt && !gesendet && millis() - seit >= LANG_MS) {
+    gesendet = true;
+    ausloesen(true);  // noch gehalten: lang
   }
   delay(5);
 }

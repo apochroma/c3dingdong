@@ -25,7 +25,8 @@ HTTP-Schnittstelle (Token per ?token=... oder Header X-Token):
   POST /admin/guest/new     Neues Gäste-Token, das alte gilt sofort nicht mehr
   GET|POST /admin/fahrplan  Automatische Ansagen vor Vorträgen ansehen / ändern
   POST /admin/fahrplan/test Die nächste Vortragsansage jetzt abspielen
-  GET|POST /button          Pushbutton: spielt den im Admin-Bereich gewählten Ton oder liest den Fahrplan vor
+  GET|POST /button          Pushbutton: spielt den im Admin-Bereich gewählten Ton oder liest den Fahrplan vor,
+                            mit press=long das, was für langes Drücken gewählt ist
   GET|POST /admin/button    Pushbutton ansehen / ändern (Ton, Pause, ein/aus)
   POST /admin/button/new    Neues Pushbutton-Token, das alte gilt sofort nicht mehr
 
@@ -147,7 +148,9 @@ class Guest:
                 data[key] = value
             elif key == "cooldown" and type(value) is int and 0 <= value <= 3600:
                 data[key] = value
-            elif key == "clip" and key in data and isinstance(value, str) and (value == PLAN or CLIP_NAME.match(value)):
+            elif key in ("clip", "long") and key in data and isinstance(value, str) and (value == PLAN or CLIP_NAME.match(value)):
+                data[key] = value
+            elif key == "long" and key in data and value is None:  # langes Drücken macht nichts
                 data[key] = value
             else:
                 raise ValueError(f"Ungültige Einstellung: {key}")
@@ -172,11 +175,18 @@ class Button(Guest):
 
     LABEL = "Pushbutton"
     FLAGS = ("enabled",)
-    DEFAULTS = {"enabled": False, "clip": None, "cooldown": 5}
+    DEFAULTS = {"enabled": False, "clip": None, "long": None, "cooldown": 5}  # clip: kurz gedrückt, long: lang
+    SOUNDS = ("clip", "long")
 
-    def set_clip(self, name):
-        self.data = {**self.data, "clip": name}
-        self.save()
+    def replace_clip(self, old, new):
+        """Ein Ton heisst jetzt anders (new) oder wurde gelöscht (None)."""
+        changed = {key: new for key in self.SOUNDS if self.data[key] == old}
+        if changed:
+            self.data = {**self.data, **changed}
+            self.save()
+
+    def reads_plan(self):
+        return PLAN in (self.data[key] for key in self.SOUNDS)
 
 
 def spoken_text(text):
@@ -669,14 +679,17 @@ def make_app(cfg):
         return web.json_response({"ok": True, "playing": name})
 
     async def press(request):
-        """Pushbutton gedrückt. Der Ton steht fest, eine Angabe in der Anfrage wird nicht beachtet."""
-        name = button.data["clip"]
+        """Pushbutton gedrückt. Die Anfrage sagt nur, ob kurz oder lang, die Töne stehen fest."""
+        length = request.query.get("press", "short")
+        if length not in ("short", "long"):
+            return err(400, "press muss short oder long sein")
+        name = button.data["long" if length == "long" else "clip"]
         path = clips / f"{name}.wav"
         if name == PLAN:
             if not plan_ready():
                 return err(503, "Der Fahrplan wird gerade vorbereitet, bitte kurz warten")
         elif not name or not path.is_file():
-            return err(404, "Für den Pushbutton ist kein Ton gewählt")
+            return err(404, f"Für {'langes' if length == 'long' else 'kurzes'} Drücken ist kein Ton gewählt")
         if not horn_free():
             return err(409, "Es läuft gerade etwas, bitte kurz warten")
         if player.kind == "button" and player.ended is not None:  # der letzte Ton kam vom Pushbutton
@@ -694,7 +707,7 @@ def make_app(cfg):
         finally:
             state["preparing"] -= 1
         button.uses += 1
-        log.info("Pushbutton: %s", name)
+        log.info("Pushbutton %s: %s", "lang" if length == "long" else "kurz", name)
         return web.json_response({"ok": True, "playing": name})
 
     def button_info():
@@ -713,7 +726,7 @@ def make_app(cfg):
         """Berechnet den Fahrplan für den Pushbutton im Voraus: Auf dem Pi dauert das bis zu einer Minute."""
         while True:
             await asyncio.sleep(1)
-            if button.data["clip"] != PLAN or not fahrplan.loaded:
+            if not button.reads_plan() or not fahrplan.loaded:
                 continue
             try:
                 now = datetime.now(timezone.utc)
@@ -733,10 +746,12 @@ def make_app(cfg):
         try:
             new = dict(await request.json())
             clip = new.get("clip", button.data["clip"])
-            if clip == PLAN:
+            known = list_clips()
+            if PLAN in (clip, new.get("long")):
                 if not speech.voices():
                     return err(501, "Die Sprachausgabe ist auf diesem Pi nicht installiert")
-            elif ("clip" in new or new.get("enabled")) and clip not in list_clips():
+                known.append(PLAN)
+            if ("clip" in new or new.get("enabled")) and clip not in known or new.get("long") not in [None, *known]:
                 return err(400, "Bitte zuerst einen Ton aus der Bibliothek wählen")
             button.change(new)
         except (ValueError, TypeError) as e:
@@ -930,7 +945,7 @@ def make_app(cfg):
         next_fetch = 0
         while True:
             await asyncio.sleep(1)
-            if not fahrplan.data["enabled"] and button.data["clip"] != PLAN:
+            if not fahrplan.data["enabled"] and not button.reads_plan():
                 continue
             try:
                 if time.monotonic() >= next_fetch:
@@ -1052,8 +1067,7 @@ def make_app(cfg):
         if target.exists():
             return err(409, f"Der Name '{to}' ist schon vergeben")
         path.rename(target)
-        if button.data["clip"] == name:
-            button.set_clip(to)
+        button.replace_clip(name, to)
         return web.json_response({"ok": True, "clips": list_clips()})
 
     async def delete(request):
@@ -1062,8 +1076,7 @@ def make_app(cfg):
         if not CLIP_NAME.match(name) or not path.is_file():
             return err(404, "Clip nicht gefunden")
         path.unlink()
-        if button.data["clip"] == name:  # ein neuer Ton mit demselben Namen soll nicht von selbst gelten
-            button.set_clip(None)
+        button.replace_clip(name, None)  # ein neuer Ton mit demselben Namen soll nicht von selbst gelten
         return web.json_response({"ok": True, "clips": list_clips()})
 
     async def set_mixer(value):

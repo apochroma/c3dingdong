@@ -303,18 +303,21 @@
   <button type="button" id="btoggle" class="big"></button>
   <fieldset>
     <legend>Beim Drücken</legend>
-    <label for="bclip">Das abspielen</label>
+    <label for="bclip">Kurz drücken</label>
     <select id="bclip" style="width:100%"></select>
+    <label for="blong" style="margin-top:10px">Lang drücken</label>
+    <select id="blong" style="width:100%"></select>
     <p id="bplan" class="muted" style="margin:8px 0 0; overflow-wrap:anywhere" hidden></p>
     <label class="inline" style="margin-top:8px">Pause nach dem Ton
       <select id="bcool"><option value="0">keine</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
   </fieldset>
   <label for="blink">Adresse für den Button (GET oder POST)</label>
   <input type="text" id="blink" readonly>
-  <p class="muted" style="margin:0 0 12px">Jeder Aufruf dieser Adresse löst den Ton aus, auch im Browser. Mit dem Token darin geht sonst nichts.</p>
+  <p class="muted" style="margin:0 0 12px">Jeder Aufruf dieser Adresse löst den Ton aus, auch im Browser. Für langes Drücken kommt &amp;press=long ans Ende. Mit dem Token darin geht sonst nichts.</p>
   <div class="row" style="margin-bottom:14px">
     <button type="button" id="bcopy">Adresse kopieren</button>
-    <button type="button" id="btest">Jetzt auslösen</button>
+    <button type="button" id="btest">Kurz auslösen</button>
+    <button type="button" id="btestlong">Lang auslösen</button>
   </div>
   <div class="row">
     <button type="button" id="bnew" style="color:#ff8a8d">Neues Token machen</button>
@@ -641,18 +644,22 @@ function showButton(d) {
   $("btoggle").textContent = d.enabled ? "Pushbutton ausschalten" : "Pushbutton einschalten";
   $("btoggle").className = "big " + (d.enabled ? "lock" : "free");
   $("btoggle").disabled = !d.clip && !d.enabled;
-  $("btest").disabled = !d.clip;
+  const waits = (sound) => !sound || (sound === d.plan && !d.plan_ready);
+  $("btest").disabled = waits(d.clip);
+  $("btestlong").disabled = waits(d.long);
   const none = new Option("Ton wählen …", "");
   none.disabled = true;
-  const plan = d.plan ? [new Option("Aktueller Fahrplan, vorgelesen", d.plan)] : [];
-  $("bclip").replaceChildren(none, ...plan, ...d.clips.map((c) => new Option(pretty(c), c)));
+  const sounds = () => [...(d.plan ? [new Option("Aktueller Fahrplan, vorgelesen", d.plan)] : []),
+    ...d.clips.map((c) => new Option(pretty(c), c))];
+  $("bclip").replaceChildren(none, ...sounds());
   $("bclip").value = d.clip || "";
-  const reads = !!d.plan && d.clip === d.plan;
+  $("blong").replaceChildren(new Option("Nichts", ""), ...sounds());
+  $("blong").value = d.long || "";
+  const reads = !!d.plan && [d.clip, d.long].includes(d.plan);
   $("bplan").hidden = !reads;
   $("bplan").textContent = d.plan_ready ? `Liest vor: ${d.plan_text}`
     : d.plan_error ? `Der Fahrplan konnte nicht geladen werden: ${d.plan_error}`
     : "Der Fahrplan wird vorbereitet. Das dauert etwa eine Minute …";
-  if (reads && !d.plan_ready) $("btest").disabled = true;
   $("bcool").value = String(d.cooldown);
   $("blink").value = `${new URL("../button", location.href).href}?token=${d.token}`;
 }
@@ -669,7 +676,7 @@ async function buttonApi(path, body) {
 $("pushbtn").onclick = async () => { if (await buttonApi("/admin/button")) $("bdlg").showModal(); };
 // Solange der Fahrplan vorbereitet wird, von selbst nachsehen, wann er bereit ist
 setInterval(async () => {
-  if (!$("bdlg").open || bdata.clip !== bdata.plan || bdata.plan_ready) return;
+  if (!$("bdlg").open || ![bdata.clip, bdata.long].includes(bdata.plan) || bdata.plan_ready) return;
   const before = bdata;
   try {
     const d = await api(sites[0], "/admin/button");
@@ -679,14 +686,17 @@ setInterval(async () => {
 $("bclose").onclick = () => $("bdlg").close();
 $("btoggle").onclick = () => buttonApi("/admin/button", { enabled: !bdata.enabled });
 $("bclip").onchange = () => buttonApi("/admin/button", { clip: $("bclip").value });
+$("blong").onchange = () => buttonApi("/admin/button", { long: $("blong").value || null });
 $("bcool").onchange = () => buttonApi("/admin/button", { cooldown: Number($("bcool").value) });
-$("btest").onclick = async () => {
+const testButton = (press) => async () => {
   try {
-    await api(sites[0], "/button", { method: "POST" });
-    toast(bdata.clip === bdata.plan ? "Der Fahrplan wird vorgelesen" : `„${pretty(bdata.clip)}“ läuft`, "ok");
+    const { playing } = await api(sites[0], `/button?press=${press}`, { method: "POST" });
+    toast(playing === bdata.plan ? "Der Fahrplan wird vorgelesen" : `„${pretty(playing)}“ läuft`, "ok");
     buttonApi("/admin/button");
   } catch (e) { toast("Pushbutton: " + e.message, "err"); }
 };
+$("btest").onclick = testButton("short");
+$("btestlong").onclick = testButton("long");
 $("bnew").onclick = async () => {
   if (!confirm("Neues Token machen? Die bisherige Adresse funktioniert dann sofort nicht mehr.")) return;
   if (await buttonApi("/admin/button/new", {})) toast("Neues Token ist aktiv. Bitte die neue Adresse im Button eintragen.", "ok");
