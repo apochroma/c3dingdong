@@ -13,6 +13,7 @@ HTTP-Schnittstelle (Token per ?token=... oder Header X-Token):
   GET|POST /stop            Wiedergabe stoppen
   POST /message             Sprachnachricht (Body = WAV) einmal abspielen, mit Gong
   GET|POST /speak           Text sprechen: text=..., voice=frau|mann, chime=1|0 (Gong)
+  POST /speak/save          Text als Gast-Ansage in der Bibliothek speichern: text=..., voice=..., name=...
   GET|POST /tts             Text als WAV zurückgeben, ohne ihn abzuspielen: text=..., voice=...
   PUT  /clips/NAME          WAV-Datei hochladen (Body = WAV)
   GET  /clips/NAME          WAV-Datei herunterladen
@@ -65,26 +66,37 @@ APP_FILES = {
     "icon-192.png": "image/png",
     "icon-512.png": "image/png",
 }
+# Fremde Seiten dürfen die App nicht einbetten, sonst könnten sie jemanden zu Klicks verleiten.
+APP_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+    "X-Frame-Options": "DENY",  # für ältere Browser
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 GUEST_TALK_S = 20          # so lange darf ein Gast am Stück live sprechen
 GUEST_MESSAGE_S = 32       # längste Sprachnachricht eines Gasts, die App nimmt höchstens 30 s auf
+GUEST_CLIP_PREFIX = "Gast_"  # daran erkennt man Ansagen, die Gäste gespeichert haben
+GUEST_CLIPS = 20           # so viele davon gleichzeitig. Umbenennen durch den Admin macht Platz
+GUEST_SAVE_PAUSE_S = 20    # Pause zwischen zwei gespeicherten Ansagen, für alle Gäste zusammen
 GUEST_BODY = 1_000_000     # grösste Anfrage eines Gasts, rund 30 s Sprachnachricht
 # Was ein Gast aufrufen darf und welche Freigabe es dafür braucht. Alles andere ist gesperrt.
 GUEST_PATHS = {"/": None, "/clips": None, "/stop": None,
-               "/play": "play", "/speak": "speak", "/message": "voice", "/talk": "voice"}
+               "/play": "play", "/speak": "speak", "/speak/save": "save", "/message": "voice", "/talk": "voice"}
 log = logging.getLogger("intercom")
 
 
 class Guest:
     """Gäste-Zugang: Token, Freigaben und Pause, gespeichert als JSON."""
 
-    FLAGS = ("enabled", "play", "speak", "voice")
+    FLAGS = ("enabled", "play", "speak", "save", "voice")
 
     def __init__(self, path):
         self.path = path
         self.uses = 0
         # Beim ersten Start gesperrt: Freigeben ist eine bewusste Entscheidung im Admin-Bereich
         self.data = {"token": secrets.token_urlsafe(12), "enabled": False,
-                     "play": True, "speak": True, "voice": False, "cooldown": 10}
+                     "play": True, "speak": True, "save": False, "voice": False, "cooldown": 10}
         try:
             saved = json.loads(path.read_text())
             self.data.update({k: v for k, v in saved.items() if k in self.data})
@@ -116,6 +128,10 @@ class Guest:
         self.data = {**self.data, "token": secrets.token_urlsafe(12)}
         self.uses = 0
         self.save()
+
+    def may(self, flag):
+        """Ist das freigegeben? Speichern ist eine Unteroption von Text sprechen."""
+        return self.data[flag] and (flag != "save" or self.data["speak"])
 
     def matches(self, given):
         return hmac.compare_digest(given, self.data["token"].encode())
@@ -285,6 +301,7 @@ def make_app(cfg):
     state = {"talking": False, "volume": None, "request": 0,
              "by_guest": False,    # was gerade läuft, hat ein Gast gestartet
              "preparing": 0,       # Textansagen, die gerade berechnet werden
+             "guest_saving": False, "guest_saved": None,  # speichert gerade / zuletzt (time.monotonic)
              "guest_speak": None,  # Nummer der Gast-Textansage in Berechnung
              "guest_ws": None}     # Live-Verbindung eines Gasts
     state_file = Path(cfg.state)
@@ -307,7 +324,7 @@ def make_app(cfg):
         if not is_guest(request):
             return None
         # Erneut prüfen: die Freigabe kann während des Hochladens entzogen worden sein
-        if not guest.data["enabled"] or not guest.data[GUEST_PATHS[request.path]]:
+        if not guest.data["enabled"] or not guest.may(GUEST_PATHS[request.path]):
             return 403, "Das ist für Gäste gerade nicht freigegeben"
         if state["talking"] or player.busy or state["preparing"]:
             return 409, "Es läuft gerade etwas, bitte kurz warten"
@@ -358,7 +375,7 @@ def make_app(cfg):
             need = GUEST_PATHS.get(request.path, "")
             if not guest.data["enabled"]:
                 denied = err(401, "Der Gäste-Zugang ist gerade gesperrt")
-            elif need == "" or (need and not guest.data[need]):
+            elif need == "" or (need and not guest.may(need)):
                 denied = err(403, "Das ist für Gäste nicht freigegeben")
             elif request.can_read_body and (request.content_length is None or request.content_length > GUEST_BODY):
                 denied = err(413, "Das ist für Gäste zu lang")
@@ -381,13 +398,13 @@ def make_app(cfg):
         if name not in APP_FILES or not path.is_file():
             return err(404, "Nicht gefunden")
         return web.Response(body=path.read_bytes(), content_type=APP_FILES[name],
-                            headers={"Cache-Control": "no-cache"})
+                            headers=APP_HEADERS)
 
     async def status(request):
         visitor = is_guest(request)
         return web.json_response({
             "role": "guest" if visitor else "admin",
-            "can": {k: not visitor or guest.data[k] for k in ("play", "speak", "voice")},
+            "can": {k: not visitor or guest.may(k) for k in ("play", "speak", "save", "voice")},
             "ok": True,
             "name": cfg.name,
             "talking": state["talking"],
@@ -515,6 +532,50 @@ def make_app(cfg):
         log.info("Textansage (%d Zeichen, Gong: %s)", len(args["text"]), "ja" if chime else "nein")
         return web.json_response({"ok": True})
 
+    async def speak_save(request):
+        """Speichert eine Textansage als neuen Clip. Ersetzt nie etwas, auch nicht für den Admin."""
+        await request.read()
+        if state["guest_saving"]:
+            return err(409, "Es wird gerade eine andere Ansage gespeichert, bitte kurz warten")
+        if state["guest_saved"] is not None:
+            left = GUEST_SAVE_PAUSE_S - (time.monotonic() - state["guest_saved"])
+            if left > 0:
+                return err(429, f"Kurze Pause: in {int(left) + 1} Sekunden kann wieder gespeichert werden")
+        try:
+            name = GUEST_CLIP_PREFIX + str((await request.json())["name"])
+        except (ValueError, KeyError, TypeError):
+            return err(400, "Ungültige Anfrage, erwartet wird JSON mit text und name")
+        if not CLIP_NAME.match(name) or name == GUEST_CLIP_PREFIX:
+            return err(400, f"Ungültiger Name: nur A-Z, a-z, 0-9, _ und -, max. {40 - len(GUEST_CLIP_PREFIX)} Zeichen")
+
+        def problem():
+            known = list_clips()
+            if name in known:
+                return err(409, "Diesen Namen gibt es schon, bitte einen anderen wählen")
+            if sum(c.startswith(GUEST_CLIP_PREFIX) for c in known) >= GUEST_CLIPS:
+                return err(409, f"Es sind schon {GUEST_CLIPS} Gast-Ansagen gespeichert, mehr geht gerade nicht")
+            return None
+
+        if denied := problem():
+            return denied
+        state["guest_saving"] = True
+        try:
+            args, result = await text_to_wav(request)
+        finally:
+            state["guest_saving"] = False
+        if args is None:
+            return result
+        # Während der Berechnung kann sich alles geändert haben, auch die Freigabe oder das Token
+        if is_guest(request):
+            given = (request.query.get("token") or request.headers.get("X-Token", "")).encode()
+            if not guest.matches(given) or not guest.data["enabled"] or not guest.may("save"):
+                return err(403, "Das ist für Gäste gerade nicht freigegeben")
+        if denied := problem() or store_clip(name, result):
+            return denied
+        state["guest_saved"] = time.monotonic()
+        log.info("Textansage gespeichert: %s%s", name, " (Gast)" if is_guest(request) else "")
+        return web.json_response({"ok": True, "name": name, "clips": list_clips()})
+
     async def start_speech(_app):
         if speech.voices():
             await speech.start()  # Stimmen vorab laden, damit die erste Ansage nicht wartet
@@ -522,14 +583,8 @@ def make_app(cfg):
     async def stop_speech(_app):
         await speech.stop()
 
-    async def upload(request):
-        name = request.match_info["name"]
-        if not CLIP_NAME.match(name):
-            return err(400, "Ungültiger Name: nur A-Z, a-z, 0-9, _ und -, max. 40 Zeichen")
-        try:
-            data = clean_wav(await request.read())
-        except BadAudio as e:
-            return err(415, str(e))
+    def store_clip(name, data):
+        """Schreibt einen Clip in die Bibliothek. Liefert None oder eine Fehlerantwort."""
         path = clips / f"{name}.wav"
         if not path.is_file() and len(list_clips()) >= MAX_CLIPS:
             return err(409, f"Es sind schon {MAX_CLIPS} Töne gespeichert, bitte zuerst einen löschen")
@@ -541,6 +596,18 @@ def make_app(cfg):
             old = path.stat()
             os.utime(tmp, ns=(old.st_atime_ns, old.st_mtime_ns))
         tmp.replace(path)
+        return None
+
+    async def upload(request):
+        name = request.match_info["name"]
+        if not CLIP_NAME.match(name):
+            return err(400, "Ungültiger Name: nur A-Z, a-z, 0-9, _ und -, max. 40 Zeichen")
+        try:
+            data = clean_wav(await request.read())
+        except BadAudio as e:
+            return err(415, str(e))
+        if denied := store_clip(name, data):
+            return denied
         log.info("Clip %s hochgeladen (%d Bytes)", name, len(data))
         return web.json_response({"ok": True, "clips": list_clips()})
 
@@ -716,7 +783,7 @@ def make_app(cfg):
             guest.change(dict(await request.json()))
         except (ValueError, TypeError) as e:
             return err(400, str(e) or "Ungültige Anfrage")
-        if any(before[k] and not guest.data[k] for k in Guest.FLAGS):
+        if any(before[k] and not guest.data[k] for k in Guest.FLAGS if k != "save"):  # Speichern macht keinen Ton
             await guest_off()
         log.info("Gäste-Zugang: %s", {k: v for k, v in guest.data.items() if k != "token"})
         return guest_info()
@@ -742,6 +809,7 @@ def make_app(cfg):
     app.router.add_post("/message", message)
     app.router.add_route("GET", "/speak", speak)
     app.router.add_route("POST", "/speak", speak)
+    app.router.add_post("/speak/save", speak_save)
     app.router.add_route("GET", "/tts", tts)
     app.router.add_route("POST", "/tts", tts)
     app.router.add_put("/clips/{name}", upload)

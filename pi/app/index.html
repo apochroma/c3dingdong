@@ -201,6 +201,7 @@
         <button id="saysend">Durchsagen</button>
         <button id="sayhear" class="adm">Hier anhören</button>
         <button id="saylib" class="adm">In Bibliothek speichern</button>
+        <button id="sayguest" hidden>In Bibliothek speichern</button>
       </div>
       <span id="sayinfo" class="muted" role="status"></span>
       <audio id="sayplay" controls hidden></audio>
@@ -253,6 +254,7 @@
     <legend>Gäste dürfen</legend>
     <label class="inline"><input type="checkbox" data-flag="play"> Töne abspielen</label>
     <label class="inline"><input type="checkbox" data-flag="speak"> Text sprechen lassen</label>
+    <label class="inline" style="margin-left:26px"><input type="checkbox" data-flag="save"> Ansagen in Bibliothek speichern</label>
     <label class="inline"><input type="checkbox" data-flag="voice"> Live sprechen und Sprachnachrichten</label>
     <label class="inline" style="margin-top:8px">Pause nach jedem Ton
       <select id="gcool"><option value="0">keine</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
@@ -414,6 +416,7 @@ function applyRole(info) {
   if (!can.voice) { if (rec) stopRec(); endTalk(); }
   $("livebox").hidden = $("recbox").hidden = !mic || !can.voice;
   $("saybox").hidden = !can.speak;
+  $("sayguest").hidden = !guestMode || !can.save;
   $("library").hidden = !can.play;
   $("welcome").hidden = !guestMode;
   const what = [can.play && "einen Ton antippen", can.speak && "einen Text sprechen lassen", can.voice && "live sprechen"].filter(Boolean);
@@ -507,6 +510,7 @@ function showGuest(d) {
   $("gtoggle").textContent = d.enabled ? "Gäste jetzt sperren" : "Für Gäste freigeben";
   $("gtoggle").className = "big " + (d.enabled ? "lock" : "free");
   document.querySelectorAll("#gdlg [data-flag]").forEach((c) => (c.checked = d[c.dataset.flag]));
+  document.querySelector("#gdlg [data-flag=save]").disabled = !d.speak;  // Unteroption von Text sprechen
   $("gcool").value = String(d.cooldown);
   $("glink").value = link;
 }
@@ -1015,7 +1019,7 @@ sayChanged();
 async function withText(info, fn) {
   const args = sayArgs();
   if (!args.text) { $("saytext").focus(); return toast("Bitte zuerst einen Text eingeben.", "err"); }
-  const buttons = ["saysend", "sayhear", "saylib"].map($);
+  const buttons = ["saysend", "sayhear", "saylib", "sayguest"].map($);
   buttons.forEach((b) => (b.disabled = true));
   $("sayinfo").textContent = info;
   try { await fn(args); }
@@ -1056,6 +1060,15 @@ $("sayhear").onclick = () => withText("Die Ansage wird vorbereitet …", async (
 $("saylib").onclick = () => withText("Die Ansage wird vorbereitet …", async (args) => {
   const { blob } = await fetchSpeech(args);
   openClip({ blob, name: pretty(clipName(args.text)) });
+});
+// Gäste schicken nur den Text, der Pi erzeugt die Datei selbst und stellt "Gast" vor den Namen.
+$("sayguest").onclick = () => withText("Die Ansage wird gespeichert …", async (args) => {
+  const answer = prompt("Name der Ansage in der Bibliothek:", pretty(clipName(args.text).slice(0, 35)));
+  if (answer === null) return;
+  const name = clipName(answer).slice(0, 35);
+  if (!name) throw new Error("Bitte einen Namen eingeben.");
+  await forTargets(`„Gast ${pretty(name)}“ gespeichert`, (s) =>
+    api(s, "/speak/save", { ...postJson({ ...args, name }), timeout: 130000 }));
 });
 $("saytext").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$("saysend").disabled) $("saysend").click(); }

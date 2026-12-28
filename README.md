@@ -47,6 +47,8 @@ auf «Transalpin».
 - **Admin-Token:** `INTERCOM_TOKEN` in `/etc/default/intercom`, darf alles.
 - **Gäste-Token:** in `/opt/intercom/guest.json`, darf nur, was im Admin-Bereich freigegeben ist.
   Ein neues Token macht das alte sofort ungültig.
+  Mit der Freigabe «Ansagen in Bibliothek speichern» können Gäste Textansagen ablegen: höchstens 20,
+  immer mit «Gast» am Anfang. Ersetzen, umbenennen und löschen kann nur der Admin.
 
 Hochgeladene Aufnahmen prüft der Server und baut sie neu auf: nur WAV mit 16 Bit, Mono oder Stereo,
 8 bis 48 kHz und höchstens 10 Minuten (Gäste 32 Sekunden). Metadaten werden entfernt.
