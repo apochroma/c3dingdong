@@ -28,6 +28,9 @@ SILENCE_S = 15          # kommt so lange keine Sprache an, ist die Verbindung ab
 SPEECH_LEVEL = 0.2      # Zielpegel, wie bei den Textansagen
 MAX_GAIN = 6            # mehr würde Nebengeräusche und Rückkopplung hochziehen
 GATE = 0.004            # darunter ist es Rauschen, die Verstärkung bleibt dann stehen
+# Der Hörer hört das Horn mit. Was deutlich leiser ist als die Stimme zuletzt, ist wohl dieses Echo und wird gedämpft.
+ECHO = 0.4
+ECHO_HOLD = 12          # erst nach 240 ms, damit leise Silben und Wortenden bleiben
 SHORT = {"v": "via", "f": "from", "t": "to", "i": "call-id", "m": "contact", "l": "content-length", "c": "content-type"}
 REASONS = {100: "Trying", 200: "OK", 405: "Method Not Allowed", 420: "Bad Extension", 481: "Call Does Not Exist",
            486: "Busy Here", 488: "Not Acceptable Here"}
@@ -144,7 +147,7 @@ def read_offer(body):
 
 
 class Voice:
-    """Macht Telefonsprache fürs Horn bereit: tiefe Töne weg, Lautstärke ausgleichen, Spitzen abfangen."""
+    """Macht Telefonsprache fürs Horn bereit: tiefe Töne weg, Lautstärke ausgleichen, Echo und Spitzen dämpfen."""
 
     def __init__(self):
         w = 2 * math.pi * 350 / RATE
@@ -155,6 +158,8 @@ class Voice:
         self.x1 = self.x2 = self.y1 = self.y2 = 0.0
         self.level, self.gain = SPEECH_LEVEL / 2, 2.0
         self.loudest = 0.0
+        self.volume = 1.0   # Regler in der App, darf sich während des Anrufs ändern
+        self.hold = 0
 
     def process(self, payload, data):
         table, out, power = DECODE[payload], [], 0.0
@@ -169,8 +174,12 @@ class Voice:
         level = math.sqrt(power / max(1, len(out)))
         self.loudest = max(self.loudest, level)
         if level > GATE:
-            self.level += (level - self.level) * (0.4 if level > self.level else 0.03)
-        gain, target = self.gain, min(MAX_GAIN, SPEECH_LEVEL / self.level)
+            self.level += (level - self.level) * (0.4 if level > self.level else 0.005)
+        gain, target = self.gain, min(MAX_GAIN, SPEECH_LEVEL / self.level) * self.volume
+        near = level / (ECHO * self.level)
+        self.hold = ECHO_HOLD if near >= 1 else self.hold - 1
+        if self.hold <= 0:
+            target *= max(0.03, near * near)
         step = (target - gain) / max(1, len(out))
         pcm = array.array("h")
         for y in out:

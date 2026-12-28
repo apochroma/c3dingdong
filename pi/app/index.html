@@ -34,6 +34,10 @@
   .site + .site { margin-top: 6px; }
   .site label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
   .site .vol { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+  .callvol { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .callvol[hidden] { display: none; }
+  .callvol input { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .callvol output { width: 48px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
   .site .vol[hidden] { display: none; }
   .site .vol input { flex: 1; min-width: 0; accent-color: var(--accent); }
   .site .vol output { width: 48px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
@@ -149,6 +153,7 @@
     <h2>Standorte</h2>
     <div id="sites"></div>
     <p id="callinfo" class="muted" role="status" style="margin:10px 0 0; overflow-wrap:anywhere" hidden></p>
+    <div id="callvol" class="callvol muted" hidden><span>Anrufe</span><input type="range" id="callrange" min="0" max="100" step="5" aria-label="Lautstärke der Anrufe"><output id="callout"></output></div>
     <div class="row adm" style="margin-top:10px">
       <button id="all">Alle</button>
       <button id="none">Keine</button>
@@ -471,11 +476,29 @@ async function sendVolume(s) {
 const callerName = (last) => !last ? "unbekannt" : last.name && last.name !== last.number ? `${last.number} (${last.name})` : last.number;
 const clock = (time, seconds) => new Date(time * 1000).toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit", ...(seconds && { second: "2-digit" }) });
 let seenCall;  // Beginn des letzten bekannten Anrufs, undefined = noch nie nachgesehen
+const showCallVolume = (level) => { $("callout").textContent = Number(level) === 0 ? "stumm" : level + " %"; };
+const callVol = { busy: false, dirty: false, changed: 0 };
+// Wirkt mitten im Anruf. Immer nur eine Anfrage, am Schluss gilt die letzte Reglerstellung.
+$("callrange").oninput = async () => {
+  showCallVolume($("callrange").value);
+  callVol.dirty = true;
+  if (callVol.busy) return;
+  callVol.busy = true;
+  while (callVol.dirty) {
+    callVol.dirty = false;
+    try { await api(sites[0], "/admin/phone", postJson({ volume: Number($("callrange").value) })); }
+    catch (e) { toast("Anruflautstärke nicht geändert: " + e.message, "err"); }
+  }
+  callVol.busy = false;
+  callVol.changed = Date.now();
+};
 function renderCall() {
   const phone = sites[0]?.online ? sites[0].info.phone : null;
-  $("callinfo").hidden = !phone;
+  $("callinfo").hidden = $("callvol").hidden = !phone;
   if (!phone) return;
   const last = phone.last;
+  // Eine Statusabfrage, die noch unterwegs war, darf den Regler nicht zurückspringen lassen
+  if (!callVol.busy && Date.now() - callVol.changed > 5000) { $("callrange").value = phone.volume; showCallVolume(phone.volume); }
   $("callinfo").textContent = phone.calling ? `📞 Anruf läuft: ${callerName(last)}`
     : (phone.online ? "📞 Telefon bereit." : "📞 Telefon nicht angemeldet.") + (last ? ` Letzter Anruf: ${callerName(last)}, ${clock(last.time)}` : "");
   const begun = last?.time ?? null;

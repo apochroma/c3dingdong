@@ -198,7 +198,7 @@ class Button(Guest):
 class PhoneSettings:
     """Telefon: Zugangsdaten und Einstellungen, gespeichert als JSON. Das Passwort verlässt den Pi nicht."""
 
-    DEFAULTS = {"enabled": False, "chime": True, "limit": 60, "server": SIP_SERVER, "user": "", "password": ""}
+    DEFAULTS = {"enabled": False, "chime": True, "limit": 60, "volume": 70, "server": SIP_SERVER, "user": "", "password": ""}
     save = Guest.save
 
     def __init__(self, path):
@@ -220,6 +220,8 @@ class PhoneSettings:
                 data[key] = value
             elif key == "limit" and type(value) is int and value in PHONE_LIMITS:
                 data[key] = value
+            elif key == "volume" and type(value) is int and 0 <= value <= 100:
+                data[key] = value
             elif key == "user" and isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._+-]{1,40}", value):
                 data[key] = value
             elif key == "password" and isinstance(value, str) and 0 < len(value) <= 100 and value.isprintable():
@@ -233,6 +235,11 @@ class PhoneSettings:
             raise ValueError("Bitte zuerst Nummer und Passwort speichern")
         self.data = data
         self.save()
+
+    def gain(self):
+        """Reglerstellung als Faktor: 70 ist normal, 100 sind 9 dB mehr, 0 ist stumm."""
+        level = self.data["volume"]
+        return 10 ** ((level - 70) * 0.3 / 20) if level else 0.0
 
     def login(self):
         d = self.data
@@ -703,7 +710,7 @@ def make_app(cfg):
             "talking": state["talking"],
             "playing": player.kind if player.busy else None,
             "phone": None if visitor or not phone_settings.data["enabled"] else {
-                "online": phone.online, "calling": phone.call is not None, "last": last_call or None},
+                "volume": phone_settings.data["volume"], "online": phone.online, "calling": phone.call is not None, "last": last_call or None},
             "clips": list_clips(),
             "chime": cfg.chime or None,
             "library": True,  # Clips abrufen und umbenennen wird unterstützt
@@ -834,6 +841,7 @@ def make_app(cfg):
         last_call.update(number=call.number, name=call.name, time=time.time(), seconds=None)
         log.info("Anruf von %s", call.number)
         live, timer = None, None
+        call.voice.volume = phone_settings.gain()
         try:
             chime = clips / f"{cfg.chime}.wav" if cfg.chime and phone_settings.data["chime"] else None
             if chime and chime.is_file():
@@ -886,6 +894,8 @@ def make_app(cfg):
             return err(400, str(e) or "Ungültige Anfrage")
         if phone_settings.login() != before or "password" in new:
             phone.reload()
+        if phone.call:
+            phone.call.voice.volume = phone_settings.gain()  # wirkt sofort, auch mitten im Anruf
         log.info("Telefon: %s", {k: v for k, v in phone_settings.data.items() if k != "password"})
         return phone_info()
 

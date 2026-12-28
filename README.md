@@ -69,7 +69,8 @@ Unter «Telefon» trägt der Admin Nummer und Passwort eines SIP-Anschlusses ein
 Wer die Nummer anruft, spricht live über das Horn: Gong, Piepton für den Anrufer, dann Sprache bis zum Auflegen
 oder bis die eingestellte Zeit um ist. Spricht schon jemand live, ist besetzt, laufende Töne werden unterbrochen.
 Beenden kann der Admin einen Anruf auch mit «Stopp». Eine Kontrolle, wer anruft, gibt es nicht.
-Die App zeigt laufende Anrufe auf der Startseite. Im Menü «Telefon» steht ein Protokoll zur Fehlersuche mit Anmeldung,
+Die App zeigt laufende Anrufe auf der Startseite. Der Regler «Anrufe» darunter wirkt auch mitten im Gespräch, zusätzlich zur
+Gesamtlautstärke. Der Hörer hört das Horn mit: Was deutlich leiser ist als die Stimme, dämpft der Pi darum als Echo. Im Menü «Telefon» steht ein Protokoll zur Fehlersuche mit Anmeldung,
 Anrufern und Gründen für Ablehnung oder Ende. Es liegt nur im Arbeitsspeicher und ist nach einem Neustart leer.
 
 Die Zugangsdaten liegen in `/opt/intercom/phone.json`, die App zeigt das Passwort nicht mehr an. Der Pi meldet sich
