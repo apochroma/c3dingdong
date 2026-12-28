@@ -35,6 +35,7 @@ grep -q 'dport 8080' $F || sed -i '/udp dport 51820 accept/a\    iifname "wg0" t
 if [ "$M" = oeffentlich ]; then
   apt-get install -y caddy
   printf '%s {\n\treverse_proxy 127.0.0.1:8080\n}\n' "$HOST" > /etc/caddy/Caddyfile
+  bash "$D/pi/button-http.sh" || true
   caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
   grep -q 'dport { 80, 443 }' $F || sed -i '/udp dport 51820 accept/a\    tcp dport { 80, 443 } accept' $F
 fi

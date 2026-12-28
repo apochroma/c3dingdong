@@ -1,6 +1,6 @@
 # Pushbutton-API
 
-Ein Knopfdruck, eine HTTPS-Anfrage: Das Horn spielt dann, was im Admin-Bereich für den Button gewählt ist,
+Ein Knopfdruck, eine HTTP-Anfrage: Das Horn spielt dann, was im Admin-Bereich für den Button gewählt ist,
 zum Beispiel einen Ton oder den vorgelesenen Fahrplan. Der Button selbst muss davon nichts wissen.
 
 ## Anfrage
@@ -17,9 +17,25 @@ X-Token: <TOKEN>
   lang gedrückt `/button?token=<TOKEN>&press=long`. `GET` geht auch.
 - Den Token bekommst du separat. Er kann nur diesen Button auslösen. Bitte nicht in öffentlichen Code
   oder in einen Chat stellen.
-- Nur HTTPS verwenden. Aufrufe über `http://` werden umgeleitet, der Token wäre dabei schon unverschlüsselt gesendet.
+- HTTPS ist der Normalfall. Ist das für das Gerät zu langsam, geht es auch [ohne Verschlüsselung](#ohne-verschlüsselung-http).
 
 **Achtung:** Jeder gültige Aufruf ist am echten Horn zu hören. Einen Testmodus gibt es nicht.
+
+## Ohne Verschlüsselung (HTTP)
+
+Der Aufbau einer HTTPS-Verbindung kostet auf einem ESP32 bei jedem Druck Zeit und Speicher. Darum gibt es
+denselben Aufruf auch ohne:
+
+```
+POST http://c3dingdong.krokodilbirne.work/button
+X-Token: <TOKEN>
+```
+
+Port 80, gleicher Token, gleiche Parameter und Antworten. Der Admin muss es im Menü «Pushbutton» erlauben,
+sonst kommt 403.
+
+Der Token ist dabei im Netz mitlesbar. Wer ihn hat, kann den Button auslösen, sonst nichts. Bei Missbrauch
+ersetzt der Admin den Token.
 
 ## Antwort
 
@@ -41,7 +57,7 @@ er kann sich ändern. Bitte nur den Statuscode auswerten:
 | 200 | Wird abgespielt | Bestätigen, z. B. LED grün |
 | 400 | `press` ist weder `short` noch `long` | Fehler im Code beheben |
 | 401 | Token falsch oder ersetzt | Neuen Token besorgen |
-| 403 | Button im Admin-Bereich ausgeschaltet | Beim Admin melden |
+| 403 | Button im Admin-Bereich ausgeschaltet, oder HTTP nicht erlaubt | Beim Admin melden |
 | 404 | Für kurzes oder langes Drücken ist kein Ton gewählt | Beim Admin melden |
 | 409 | Am Horn läuft gerade etwas | Später nochmals drücken |
 | 429 | Pause nach dem letzten Ton (Standard 5 s) | Später nochmals drücken |
@@ -64,23 +80,76 @@ Andere Codes ab 500 (z. B. 502): Der Lautsprecher ist gerade nicht erreichbar.
 curl -X POST -H "X-Token: <TOKEN>" https://c3dingdong.krokodilbirne.work/button
 # lang
 curl -X POST -H "X-Token: <TOKEN>" "https://c3dingdong.krokodilbirne.work/button?press=long"
+# ohne Verschlüsselung
+curl -X POST -H "X-Token: <TOKEN>" http://c3dingdong.krokodilbirne.work/button
 ```
 
 ## Beispiel: ESP32 (Arduino)
 
-Taster zwischen GPIO 4 und GND. WLAN-Name, Passwort und Token eintragen.
+Taster zwischen GPIO 4 und GND. WLAN-Name, Passwort und Token eintragen. Das Beispiel nutzt HTTP, darunter steht,
+was für HTTPS dazukommt. `WiFi.setSleep(false)` schaltet das Stromsparen des WLANs aus, das Anfragen sonst
+zusätzlich verzögert.
 
 ```cpp
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 
 const char* WLAN_NAME = "...";
 const char* WLAN_PASSWORT = "...";
 const char* TOKEN = "...";
-const char* ADRESSE = "https://c3dingdong.krokodilbirne.work/button";
+const char* ADRESSE = "http://c3dingdong.krokodilbirne.work/button";
 const int TASTER = 4;
 const unsigned long LANG_MS = 1000;  // ab dann gilt der Druck als lang
+
+void ausloesen(bool lang) {
+  if (WiFi.status() != WL_CONNECTED) { Serial.println("Kein WLAN"); return; }
+  WiFiClient client;
+  HTTPClient http;
+  http.setConnectTimeout(10000);
+  http.setTimeout(10000);
+  if (!http.begin(client, String(ADRESSE) + (lang ? "?press=long" : ""))) return;
+  http.addHeader("X-Token", TOKEN);
+  int status = http.POST("");
+  Serial.printf("Status %d\n", status);  // 200 = Ton läuft, negativ = keine Verbindung
+  http.end();
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TASTER, INPUT_PULLUP);
+  WiFi.setSleep(false);  // schnellere Antwort, braucht etwas mehr Strom
+  WiFi.begin(WLAN_NAME, WLAN_PASSWORT);
+}
+
+void loop() {
+  static bool gedrueckt = false, gesendet = false;
+  static unsigned long seit = 0;
+  bool jetzt = digitalRead(TASTER) == LOW;
+  if (jetzt != gedrueckt) {
+    delay(30);  // entprellen
+    if ((digitalRead(TASTER) == LOW) != jetzt) return;
+    gedrueckt = jetzt;
+    if (gedrueckt) {
+      seit = millis();
+      gesendet = false;
+    } else if (!gesendet) {
+      ausloesen(false);  // vor Ablauf losgelassen: kurz
+    }
+  }
+  if (gedrueckt && !gesendet && millis() - seit >= LANG_MS) {
+    gesendet = true;
+    ausloesen(true);  // noch gehalten: lang
+  }
+  delay(5);
+}
+```
+
+### Dasselbe mit HTTPS
+
+`ADRESSE` beginnt dann mit `https://`. Oben dazu:
+
+```cpp
+#include <WiFiClientSecure.h>
 
 // ISRG Root X1 (Let's Encrypt): Damit geht der Token nur an den echten Server
 const char* ROOT_CA = R"PEM(
@@ -116,46 +185,11 @@ mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
 emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----
 )PEM";
+```
 
-void ausloesen(bool lang) {
-  if (WiFi.status() != WL_CONNECTED) { Serial.println("Kein WLAN"); return; }
+Und in `ausloesen()` statt `WiFiClient client;`:
+
+```cpp
   WiFiClientSecure client;
   client.setCACert(ROOT_CA);
-  HTTPClient http;
-  http.setConnectTimeout(10000);
-  http.setTimeout(10000);
-  if (!http.begin(client, String(ADRESSE) + (lang ? "?press=long" : ""))) return;
-  http.addHeader("X-Token", TOKEN);
-  int status = http.POST("");
-  Serial.printf("Status %d\n", status);  // 200 = Ton läuft, negativ = keine Verbindung
-  http.end();
-}
-
-void setup() {
-  Serial.begin(115200);
-  pinMode(TASTER, INPUT_PULLUP);
-  WiFi.begin(WLAN_NAME, WLAN_PASSWORT);
-}
-
-void loop() {
-  static bool gedrueckt = false, gesendet = false;
-  static unsigned long seit = 0;
-  bool jetzt = digitalRead(TASTER) == LOW;
-  if (jetzt != gedrueckt) {
-    delay(30);  // entprellen
-    if ((digitalRead(TASTER) == LOW) != jetzt) return;
-    gedrueckt = jetzt;
-    if (gedrueckt) {
-      seit = millis();
-      gesendet = false;
-    } else if (!gesendet) {
-      ausloesen(false);  // vor Ablauf losgelassen: kurz
-    }
-  }
-  if (gedrueckt && !gesendet && millis() - seit >= LANG_MS) {
-    gesendet = true;
-    ausloesen(true);  // noch gehalten: lang
-  }
-  delay(5);
-}
 ```

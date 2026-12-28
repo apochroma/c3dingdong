@@ -180,8 +180,8 @@ class Button(Guest):
     """Pushbutton: eigenes Token, das nur den hier gewählten Ton oder den Fahrplan abspielen kann."""
 
     LABEL = "Pushbutton"
-    FLAGS = ("enabled",)
-    DEFAULTS = {"enabled": False, "clip": None, "long": None, "cooldown": 5}  # clip: kurz gedrückt, long: lang
+    FLAGS = ("enabled", "http")  # http: auch unverschlüsselte Aufrufe annehmen
+    DEFAULTS = {"enabled": False, "http": False, "clip": None, "long": None, "cooldown": 5}  # clip: kurz gedrückt, long: lang
     SOUNDS = ("clip", "long")
 
     def replace_clip(self, old, new):
@@ -662,6 +662,15 @@ def make_app(cfg):
         if request.path == "/" and not given and "text/html" in request.headers.get("Accept", ""):
             return web.Response(status=302, headers={"Location": "app/"})
         denied = None
+        # Caddy meldet, wie die Anfrage ankam. Unverschlüsselt gilt nur das Token des Pushbuttons.
+        if request.headers.get("X-Forwarded-Proto", "").lower() == "http":
+            if request.path != "/button" or not button.matches(given):
+                denied = err(401, "Token falsch oder fehlt")
+            elif not button.data["http"]:
+                denied = err(403, "Unverschlüsselte Aufrufe sind für den Pushbutton ausgeschaltet")
+            if denied is not None:
+                denied.headers.update(CORS)
+                return denied
         if not token or hmac.compare_digest(given, token):
             request["role"] = "admin"
         elif guest.matches(given):

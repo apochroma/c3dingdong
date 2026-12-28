@@ -88,6 +88,8 @@ sind nicht verschlüsselt. Einen anderen Server als `voip.eventphone.de` stellt 
 - **Pushbutton-Token:** in `/opt/intercom/button.json`, kann nur `/button` aufrufen. Das spielt den Ton,
   den der Admin unter «Pushbutton» gewählt hat, zum Beispiel für einen Taster mit WLAN:
   `curl -X POST -H 'X-Token: <TOKEN>' https://<ADRESSE>/button`. Laufende Töne unterbricht er nicht.
+  Für Geräte mit wenig Rechenleistung kann der Admin dort auch unverschlüsselte Aufrufe über `http://` erlauben. Caddy
+  reicht so nur `/button` weiter (`pi/button-http.sh`), und nur dieses Token gilt.
   Beschreibung zum Weitergeben: [docs/pushbutton-api.md](docs/pushbutton-api.md).
   Statt eines Tons kann er den aktuellen Fahrplan vorlesen: pro Saal den nächsten Vortrag der kommenden 3 Stunden.
   Für langes Drücken (`/button?press=long`) lässt sich ein eigener Ton wählen.

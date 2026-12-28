@@ -21,6 +21,7 @@ systemctl restart intercom
 for _ in $(seq 20); do
   sleep 1
   if [ -f $Z/guest.json ] && curl -fs -o /dev/null http://127.0.0.1:8080/app/; then
+    bash "$D/button-http.sh" || true
     echo "OK - Update installiert."; exit 0
   fi
 done

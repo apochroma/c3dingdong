@@ -349,6 +349,8 @@
     <label class="inline" style="margin-top:8px">Pause nach dem Ton
       <select id="bcool"><option value="0">keine</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
   </fieldset>
+  <label class="inline" style="margin-bottom:10px"><input type="checkbox" id="bhttp"> Auch unverschlüsselt erlauben (http, für ESP32)</label>
+  <p id="bhttpinfo" class="muted" style="margin:0 0 12px" hidden>Wer im selben Netz mithört, kann das Token lesen und den Button selbst auslösen. Mehr geht damit nicht. Dagegen hilft «Neues Token machen» oder dieser Schalter.</p>
   <label for="blink">Adresse für den Button (GET oder POST)</label>
   <input type="text" id="blink" readonly>
   <p class="muted" style="margin:0 0 12px">Jeder Aufruf dieser Adresse löst den Ton aus, auch im Browser. Für langes Drücken kommt &amp;press=long ans Ende. Mit dem Token darin geht sonst nichts.</p>
@@ -799,7 +801,11 @@ function showButton(d) {
     : d.plan_error ? `Der Fahrplan konnte nicht geladen werden: ${d.plan_error}`
     : "Der Fahrplan wird vorbereitet. Das dauert etwa eine Minute …";
   $("bcool").value = String(d.cooldown);
-  $("blink").value = `${new URL("../button", location.href).href}?token=${d.token}`;
+  $("bhttp").checked = d.http;
+  $("bhttpinfo").hidden = !d.http;
+  const link = new URL("../button", location.href);
+  if (d.http) link.protocol = "http:";  // https geht weiterhin auch
+  $("blink").value = `${link.href}?token=${d.token}`;
 }
 async function buttonApi(path, body) {
   try {
@@ -823,6 +829,7 @@ setInterval(async () => {
 }, 3000);
 $("bclose").onclick = () => $("bdlg").close();
 $("btoggle").onclick = () => buttonApi("/admin/button", { enabled: !bdata.enabled });
+$("bhttp").onchange = () => buttonApi("/admin/button", { http: $("bhttp").checked });
 $("bclip").onchange = () => buttonApi("/admin/button", { clip: $("bclip").value });
 $("blong").onchange = () => buttonApi("/admin/button", { long: $("blong").value || null });
 $("bcool").onchange = () => buttonApi("/admin/button", { cooldown: Number($("bcool").value) });
