@@ -47,6 +47,8 @@ auf «Transalpin».
 
 Sprachnachrichten bringt die App nach der Aufnahme auf denselben Pegel wie die Textansagen, Spitzen werden
 abgeregelt. Live-Sprache und hinzugefügte Audiodateien bleiben unverändert.
+Einzelne Töne in der Bibliothek gleicht der Admin über «⋯» mit «Lautstärke angleichen» an. Gespeichert wird
+erst nach dem Anhören, das Original wird dabei ersetzt.
 
 ## Ansagen vor Vorträgen
 

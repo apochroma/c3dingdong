@@ -230,6 +230,10 @@
     <label for="dname">Name</label>
     <input type="text" id="dname" maxlength="40" autocomplete="off">
     <audio id="dplay" controls></audio>
+    <div class="row" style="margin-bottom:12px">
+      <button type="button" id="deven"></button>
+      <span id="deveninfo" class="muted" role="status"></span>
+    </div>
     <p id="dinfo" class="muted"></p>
     <button type="button" id="dcopy"></button>
     <div class="row">
@@ -817,15 +821,55 @@ async function openClip(e) {
   $("dcopy").hidden = !missing.length;
   $("dcopy").textContent = "Auch speichern auf: " + missing.map((s) => s.name).join(", ");
   $("dplay").removeAttribute("src");
+  $("deven").parentElement.hidden = isNew;  // neue Aufnahmen sind schon angeglichen
+  $("deven").disabled = true;
+  showEven("");
   $("clipdlg").showModal();
   if (!isChime) $("dname").select();
   try {
     if (!isNew) e.audio = await fetchClip(list, e.clip);
     if (edit !== e) return;
-    editUrl = URL.createObjectURL(e.blob || e.audio);
-    $("dplay").src = editUrl;
+    playEdit();
+    $("deven").disabled = false;
   } catch (x) { toast("Anhören nicht möglich: " + x.message, "err"); }
 }
+
+// Lädt in den Player, was «Speichern» ablegen würde
+function playEdit() {
+  if (editUrl) URL.revokeObjectURL(editUrl);
+  editUrl = URL.createObjectURL(edit.blob || edit.even || edit.audio);
+  $("dplay").src = editUrl;
+}
+function showEven(info) {
+  $("deven").textContent = edit.even ? "Zurück zum Original" : "Lautstärke angleichen";
+  $("deveninfo").textContent = info;
+  $("dsave").hidden = !edit.even && $("dname").disabled;  // der Gong hat sonst nichts zu speichern
+}
+$("deven").onclick = async () => {
+  const e = edit;
+  if (e.even) {
+    e.even = null;
+    playEdit();
+    return showEven("");
+  }
+  $("deven").disabled = true;
+  try {
+    const pcm = (await (await toWav(e.audio)).arrayBuffer()).slice(44);
+    if (edit !== e) return;
+    const even = evenLevel([pcm], pcm.byteLength / 2);
+    if (!even) showEven("Darauf ist fast nichts zu hören.");
+    else {
+      const db = 20 * Math.log10(speechLevel(toFloat(even)) / speechLevel(toFloat(new Int16Array(pcm))));
+      if (Math.abs(db) < 1) showEven("Ist schon gleich laut wie die Textansagen.");
+      else {
+        e.even = wavBlob([even.buffer], even.length);
+        playEdit();
+        showEven(`${Math.round(Math.abs(db))} dB ${db > 0 ? "lauter" : "leiser"}, noch nicht gespeichert. Hör es dir zuerst an.`);
+      }
+    }
+  } catch (x) { toast("Angleichen nicht möglich: " + x.message, "err"); }
+  if (edit === e) $("deven").disabled = false;
+};
 
 async function fetchClip(list, name) {
   const s = list.find((x) => x.info.library);
@@ -836,6 +880,7 @@ async function fetchClip(list, name) {
 }
 
 $("clipdlg").addEventListener("close", () => {
+  if ($("clipdlg").open) return;  // kommt verspätet, inzwischen ist schon der nächste Ton offen
   $("dplay").pause();
   if (editUrl) URL.revokeObjectURL(editUrl);
   editUrl = edit = null;
@@ -844,9 +889,10 @@ $("dcancel").onclick = () => $("clipdlg").close();
 
 $("dform").onsubmit = async (ev) => {
   ev.preventDefault();
-  const e = edit, name = clipName($("dname").value);
+  const e = edit, same = !e.blob && $("dname").value === pretty(e.clip);
+  const name = same ? e.clip : clipName($("dname").value);
   if (!name) return toast("Bitte einen Namen eingeben.", "err");
-  if (!e.blob && name === e.clip) return $("clipdlg").close();
+  if (!e.blob && !e.even && name === e.clip) return $("clipdlg").close();
   if (e.blob) {
     if (withClip(name).length && !confirm(`„${pretty(name)}“ gibt es schon. Ersetzen?`)) return;
     $("clipdlg").close();
@@ -855,9 +901,11 @@ $("dform").onsubmit = async (ev) => {
   } else {
     const list = withClip(e.clip);
     if (!list.every((s) => s.info.library)) return toast("Umbenennen: Der Pi braucht zuerst das Update (pi-einrichten.sh)", "err");
-    if (withClip(name).length) return toast(`„${pretty(name)}“ gibt es schon.`, "err");
+    if (name !== e.clip && withClip(name).length) return toast(`„${pretty(name)}“ gibt es schon.`, "err");
+    if (e.even && !confirm(`„${pretty(e.clip)}“ durch die angeglichene Version ersetzen? Das Original gibt es danach nicht mehr.`)) return;
     $("clipdlg").close();
-    await forTargets("Umbenannt", (s) => api(s, `/clips/${e.clip}/rename?to=${name}`, { method: "POST" }), list);
+    if (e.even && await putClip(list, e.clip, e.even) < list.length) return;
+    if (name !== e.clip) await forTargets("Umbenannt", (s) => api(s, `/clips/${e.clip}/rename?to=${name}`, { method: "POST" }), list);
   }
 };
 $("ddelete").onclick = async () => {
@@ -870,7 +918,7 @@ $("dcopy").onclick = async () => {
   const e = edit, missing = targets().filter((s) => !s.info.clips.includes(e.clip));
   if (!e.audio) return toast("Die Ansage ist noch nicht geladen.", "err");
   $("clipdlg").close();
-  await putClip(missing, e.clip, e.audio);
+  await putClip(missing, e.clip, e.even || e.audio);
 };
 
 $("addfile").onclick = () => $("file").click();
@@ -1093,6 +1141,7 @@ function wavBlob(frames, samples) {
 // Bringt eine fertige Aufnahme auf denselben Pegel wie die Textansagen, egal wie laut gesprochen wurde.
 // Liefert die angeglichenen Samples oder null, wenn fast nichts zu hören ist.
 const SPEECH_LEVEL = 0.21, PEAK_LIMIT = 0.85, MAX_GAIN = 30;
+const toFloat = (pcm) => Float32Array.from(pcm, (v) => v / 32768);
 function speechLevel(x) {
   const step = TARGET_RATE / 50, power = [];  // 20 ms
   for (let i = 0; i + step <= x.length; i += step) {
