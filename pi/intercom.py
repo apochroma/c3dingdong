@@ -29,6 +29,8 @@ HTTP-Schnittstelle (Token per ?token=... oder Header X-Token):
                             mit press=long das, was für langes Drücken gewählt ist
   GET|POST /admin/button    Pushbutton ansehen / ändern (Ton, Pause, ein/aus)
   POST /admin/button/new    Neues Pushbutton-Token, das alte gilt sofort nicht mehr
+  GET|POST /admin/phone     Telefon ansehen / ändern: Wer die Nummer anruft, spricht live über das Horn
+  POST /admin/phone/hangup  Laufenden Anruf beenden
 
 Der Token aus der Konfiguration ist der Admin-Token und darf alles. Gäste haben einen
 eigenen Token und dürfen nur, was im Admin-Bereich freigegeben ist. Der Token des
@@ -53,6 +55,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
+
+import telefon
 
 RATE = 16000
 CLIP_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")  # \Z statt $: $ liesse einen Zeilenumbruch am Ende zu
@@ -102,6 +106,8 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
           "October", "November", "December")
 PLAN_HOURS = 3             # so weit voraus liest der Pushbutton vor
 PLAN_LATE_MIN = 5          # so lange nach Beginn wird ein Vortrag noch genannt
+SIP_SERVER = "voip.eventphone.de"
+PHONE_LIMITS = (30, 60, 120, 300)  # so viele Sekunden kann ein Anruf dauern
 GUEST_TALK_S = 20          # so lange darf ein Gast am Stück live sprechen
 GUEST_MESSAGE_S = 32       # längste Sprachnachricht eines Gasts, die App nimmt höchstens 30 s auf
 GUEST_CLIP_PREFIX = "Gast_"  # daran erkennt man Ansagen, die Gäste gespeichert haben
@@ -187,6 +193,50 @@ class Button(Guest):
 
     def reads_plan(self):
         return PLAN in (self.data[key] for key in self.SOUNDS)
+
+
+class PhoneSettings:
+    """Telefon: Zugangsdaten und Einstellungen, gespeichert als JSON. Das Passwort verlässt den Pi nicht."""
+
+    DEFAULTS = {"enabled": False, "chime": True, "limit": 60, "server": SIP_SERVER, "user": "", "password": ""}
+    save = Guest.save
+
+    def __init__(self, path):
+        self.path = path
+        self.data = dict(self.DEFAULTS)
+        try:
+            saved = json.loads(path.read_text())
+            self.data.update({k: v for k, v in saved.items() if k in self.data})
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, AttributeError) as e:
+            log.warning("Telefon nicht lesbar, bleibt aus: %s", e)
+
+    def change(self, new):
+        """Ändert die Einstellungen. Wirft ValueError bei ungültigen Werten."""
+        data = dict(self.data)
+        for key, value in new.items():
+            if key in ("enabled", "chime") and isinstance(value, bool):
+                data[key] = value
+            elif key == "limit" and type(value) is int and value in PHONE_LIMITS:
+                data[key] = value
+            elif key == "user" and isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._+-]{1,40}", value):
+                data[key] = value
+            elif key == "password" and isinstance(value, str) and 0 < len(value) <= 100 and value.isprintable():
+                data[key] = value
+            else:
+                raise ValueError({"user": "Die Nummer ist ungültig", "password": "Das Passwort ist ungültig"}
+                                 .get(key, f"Ungültige Einstellung: {key}"))
+        if data["user"] != self.data["user"] and "password" not in new:
+            raise ValueError("Zur neuen Nummer gehört auch ihr Passwort")
+        if data["enabled"] and not (data["user"] and data["password"]):
+            raise ValueError("Bitte zuerst Nummer und Passwort speichern")
+        self.data = data
+        self.save()
+
+    def login(self):
+        d = self.data
+        return (d["server"], d["user"], d["password"]) if d["enabled"] and d["user"] and d["password"] else None
 
 
 def spoken_text(text):
@@ -400,11 +450,11 @@ class Player:
         self.kind = kind
         return self.proc
 
-    async def start_live(self):
+    async def start_live(self, rate=RATE):
         await self.stop()
         self.proc = await asyncio.create_subprocess_exec(
             "aplay", "-q", "-D", self.device, "-t", "raw", "-f", "S16_LE",
-            "-r", str(RATE), "-c", "1", "--buffer-time=250000",
+            "-r", str(rate), "-c", "1", "--buffer-time=250000",
             stdin=asyncio.subprocess.PIPE)
         self.watch(self.proc)
         self.kind = "live"
@@ -537,6 +587,8 @@ def make_app(cfg):
     state_file = Path(cfg.state)
     guest = Guest(state_file.with_name("guest.json"))
     button = Button(state_file.with_name("button.json"))
+    phone_settings = PhoneSettings(state_file.with_name("phone.json"))
+    last_call = {}  # wer zuletzt angerufen hat, nur im Speicher
     message_file = state_file.with_name("message.wav")
     speech_file = state_file.with_name("speech.wav")
     fahrplan = Fahrplan(state_file.with_name("fahrplan.json"), cfg.fahrplan)
@@ -764,7 +816,92 @@ def make_app(cfg):
         log.info("Pushbutton: neues Token")
         return button_info()
 
+    def phone_accept(number, name):
+        """Hebt nur ab, wenn niemand spricht. Wie in der App unterbricht Live-Sprache laufende Töne."""
+        if state["talking"]:
+            return False
+        state["talking"] = True
+        new_request()
+        state["by_guest"] = False
+        return True
+
+    async def phone_call(call):
+        """Ein Anruf: Gong, Ton für den Anrufer, dann seine Sprache live über das Horn."""
+        limit = phone_settings.data["limit"]
+        last_call.clear()
+        last_call.update(number=call.number, name=call.name, time=time.time(), seconds=None)
+        log.info("Anruf von %s", call.number)
+        live, timer = None, None
+        try:
+            chime = clips / f"{cfg.chime}.wav" if cfg.chime and phone_settings.data["chime"] else None
+            if chime and chime.is_file():
+                await (await player.play_files([chime], "chime")).wait()
+            else:
+                await player.stop()
+            if not call.over.is_set():
+                timer = asyncio.get_running_loop().call_later(limit, call.finish, "Zeit abgelaufen")
+                call.go()
+                live = await player.start_live(telefon.RATE)
+                async for pcm in call.frames():
+                    live.stdin.write(pcm)
+                    await live.stdin.drain()
+        except (ConnectionResetError, BrokenPipeError) as e:
+            log.warning("Wiedergabe abgebrochen: %s", e)
+        finally:
+            try:
+                if timer:
+                    timer.cancel()
+                call.finish("beendet")
+                if live and not live.stdin.is_closing():
+                    live.stdin.close()
+                    try:
+                        await asyncio.wait_for(live.wait(), 5)
+                    except asyncio.TimeoutError:
+                        pass
+            finally:
+                state["talking"] = False
+                last_call["seconds"] = round(time.monotonic() - call.started)
+                log.info("Anruf von %s beendet: %s", call.number, call.reason)
+
+    phone = telefon.Phone(phone_settings.login, phone_accept, phone_call)
+
+    def phone_info():
+        d = phone_settings.data
+        return web.json_response({"ok": True, **{k: v for k, v in d.items() if k != "password"},
+                                  "password_set": bool(d["password"]), "online": phone.online, "error": phone.error,
+                                  "calling": phone.call is not None, "last": last_call or None})
+
+    async def phone_get(request):
+        return phone_info()
+
+    async def phone_set(request):
+        before = phone_settings.login()
+        try:
+            new = dict(await request.json())
+            phone_settings.change(new)
+        except (ValueError, TypeError) as e:
+            return err(400, str(e) or "Ungültige Anfrage")
+        if phone_settings.login() != before or "password" in new:
+            phone.reload()
+        log.info("Telefon: %s", {k: v for k, v in phone_settings.data.items() if k != "password"})
+        return phone_info()
+
+    async def phone_hangup(request):
+        if phone.call:
+            phone.call.hangup()
+        return phone_info()
+
+    async def start_phone(app):
+        app["phone"] = asyncio.ensure_future(phone.run())
+
+    async def stop_phone(app):
+        app["phone"].cancel()
+        await asyncio.gather(app["phone"], return_exceptions=True)
+
     async def stop(request):
+        if phone.call and not is_guest(request):
+            phone.call.hangup()
+            return web.json_response({"ok": True})
         if state["guest_ws"] is not None and not is_guest(request):
             await guest_off()  # der Admin darf auch einen sprechenden Gast stoppen
             return web.json_response({"ok": True})
@@ -1268,6 +1405,9 @@ def make_app(cfg):
     app.router.add_get("/admin/button", button_get)
     app.router.add_post("/admin/button", button_set)
     app.router.add_post("/admin/button/new", button_new)
+    app.router.add_get("/admin/phone", phone_get)
+    app.router.add_post("/admin/phone", phone_set)
+    app.router.add_post("/admin/phone/hangup", phone_hangup)
     app.router.add_get("/admin/fahrplan", fahrplan_get)
     app.router.add_post("/admin/fahrplan", fahrplan_set)
     app.router.add_post("/admin/fahrplan/test", fahrplan_test)
@@ -1275,6 +1415,8 @@ def make_app(cfg):
     app.on_startup.append(start_volume)
     app.on_startup.append(start_speech)
     app.on_startup.append(start_fahrplan)
+    app.on_startup.append(start_phone)
+    app.on_shutdown.append(stop_phone)
     app.on_cleanup.append(stop_fahrplan)
     app.on_cleanup.append(stop_speech)
     app.on_shutdown.append(lambda _: player.stop())

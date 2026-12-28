@@ -24,6 +24,7 @@ id intercom &>/dev/null || useradd --system --no-create-home --groups audio --sh
 install -d -o intercom -g intercom "$DEST" "$DEST/clips"
 install -d "$DEST/app"
 install -m 755 "$SRC/intercom.py" "$DEST/intercom.py"
+install -m 644 "$SRC/telefon.py" "$DEST/telefon.py"
 install -m 755 "$SRC/tts_worker.py" "$DEST/tts_worker.py"
 install -m 644 "$SRC"/app/* "$DEST/app/"
 # Start-Clips nur beim ersten Mal, damit gelöschte Ansagen bei Updates nicht zurückkommen

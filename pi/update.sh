@@ -4,11 +4,13 @@
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Bitte mit sudo starten."; exit 1; }
 D=$(cd "$(dirname "$0")" && pwd); Z=/opt/intercom; B=$Z/vorher
-for f in intercom.py tts_worker.py; do python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$D/$f"; done
+for f in intercom.py telefon.py tts_worker.py; do python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$D/$f"; done
 # Fehlende Stimmen laden, solange die alte Version noch läuft. Ohne spricht die deutsche Stimme alles.
 bash "$D/install_tts.sh" $Z/tts || echo "ACHTUNG: Nicht alle Stimmen geladen (Meldung oben), das Update geht trotzdem weiter."
 C=/etc/default/intercom
 rm -rf $B; install -d -m 750 $B; cp -p $Z/intercom.py $Z/tts_worker.py $Z/app/index.html $Z/app/manifest.webmanifest $C $B/
+[ ! -f $Z/telefon.py ] || cp -p $Z/telefon.py $B/
+install -m 644 "$D/telefon.py" $Z/telefon.py
 install -m 755 "$D/intercom.py" $Z/intercom.py
 install -m 755 "$D/tts_worker.py" $Z/tts_worker.py
 install -m 644 "$D/app/index.html" $Z/app/index.html
@@ -22,6 +24,7 @@ for _ in $(seq 20); do
     echo "OK - Update installiert."; exit 0
   fi
 done
+[ ! -f $B/telefon.py ] || install -m 644 $B/telefon.py $Z/
 install -m 755 $B/intercom.py $B/tts_worker.py $Z/; install -m 644 $B/index.html $B/manifest.webmanifest $Z/app/
 cp -p $B/intercom $C
 # Die alte Sprachausgabe lädt alle Stimmen auf einmal, drei passen nicht in den Speicher

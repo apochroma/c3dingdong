@@ -2,6 +2,7 @@
 default-intercom
 guest.json
 button.json
+phone.json
 *.env
 ddns-key.sh
 wg*.conf

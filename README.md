@@ -10,6 +10,7 @@ App: https://c3dingdong.krokodilbirne.work/app/
 | Pfad | Inhalt |
 |---|---|
 | `pi/intercom.py` | Server (Python, aiohttp) mit HTTP-Schnittstelle und Live-Sprache; Endpunkte stehen oben in der Datei |
+| `pi/telefon.py` | Telefon-Anschluss über SIP: nimmt Anrufe an und liefert die Sprache |
 | `pi/tts_worker.py` | Sprachausgabe mit Piper, eine Frauen- und eine Männerstimme, dazu Englisch für den Fahrplan |
 | `pi/app/` | Bedien-App für Handy und Computer |
 | `pi/clips/` | Start-Clips für eine neue Installation |
@@ -39,7 +40,7 @@ sudo bash pi/install.sh               # mit USB-Soundkarte
 sudo bash pi/update.sh
 ```
 
-Das Script ersetzt `intercom.py`, `tts_worker.py`, `index.html` und `manifest.webmanifest`, lädt fehlende
+Das Script ersetzt `intercom.py`, `telefon.py`, `tts_worker.py`, `index.html` und `manifest.webmanifest`, lädt fehlende
 Stimmen und setzt den Standortnamen
 auf «Transalpin».
 
@@ -61,6 +62,17 @@ Ansage bis zu 3 Minuten und fällt sonst aus. Der Fahrplan wird alle 10 Minuten 
 Die englische Stimme ist [«cori» von Piper](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/cori/medium)
 (CC BY 4.0, gesprochen von Cori Samuel). Es ist immer nur eine Stimme geladen, mehr passen nicht in den
 Speicher des Pi 3. Beim Wechsel der Stimme dauert eine Ansage darum ein paar Sekunden länger.
+
+## Telefon
+
+Unter «Telefon» trägt der Admin Nummer und Passwort eines SIP-Anschlusses ein, zum Beispiel von Eventphone.
+Wer die Nummer anruft, spricht live über das Horn: Gong, Piepton für den Anrufer, dann Sprache bis zum Auflegen
+oder bis die eingestellte Zeit um ist. Spricht schon jemand live, ist besetzt, laufende Töne werden unterbrochen.
+Beenden kann der Admin einen Anruf auch mit «Stopp». Eine Kontrolle, wer anruft, gibt es nicht.
+
+Die Zugangsdaten liegen in `/opt/intercom/phone.json`, die App zeigt das Passwort nicht mehr an. Der Pi meldet sich
+selbst bei der Anlage an (SIP über UDP, G.711), in der Firewall muss kein Port geöffnet werden. SIP und Sprache
+sind nicht verschlüsselt. Einen anderen Server als `voip.eventphone.de` stellt man in der Datei mit `"server"` ein.
 
 ## Zugang
 
