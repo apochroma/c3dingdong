@@ -69,6 +69,8 @@ Unter «Telefon» trägt der Admin Nummer und Passwort eines SIP-Anschlusses ein
 Wer die Nummer anruft, spricht live über das Horn: Gong, Piepton für den Anrufer, dann Sprache bis zum Auflegen
 oder bis die eingestellte Zeit um ist. Spricht schon jemand live, ist besetzt, laufende Töne werden unterbrochen.
 Beenden kann der Admin einen Anruf auch mit «Stopp». Eine Kontrolle, wer anruft, gibt es nicht.
+Die App zeigt laufende Anrufe auf der Startseite. Im Menü «Telefon» steht ein Protokoll zur Fehlersuche mit Anmeldung,
+Anrufern und Gründen für Ablehnung oder Ende. Es liegt nur im Arbeitsspeicher und ist nach einem Neustart leer.
 
 Die Zugangsdaten liegen in `/opt/intercom/phone.json`, die App zeigt das Passwort nicht mehr an. Der Pi meldet sich
 selbst bei der Anlage an (SIP über UDP, G.711), in der Firewall muss kein Port geöffnet werden. SIP und Sprache

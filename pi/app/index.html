@@ -148,6 +148,7 @@
   <section>
     <h2>Standorte</h2>
     <div id="sites"></div>
+    <p id="callinfo" class="muted" role="status" style="margin:10px 0 0; overflow-wrap:anywhere" hidden></p>
     <div class="row adm" style="margin-top:10px">
       <button id="all">Alle</button>
       <button id="none">Keine</button>
@@ -309,6 +310,10 @@
       <select id="tlimit"><option value="30">30 s</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label>
     <p class="muted" style="margin:8px 0 0">Der Anrufer hört einen Piepton, danach ist er live. Jeder, der die Nummer wählt, kann sprechen.</p>
   </fieldset>
+  <fieldset>
+    <legend>Protokoll</legend>
+    <ol id="tlog" class="muted" style="list-style:none; margin:0; padding:0; max-height:180px; overflow:auto; overflow-wrap:anywhere"></ol>
+  </fieldset>
   <form id="tform" autocomplete="off">
     <fieldset>
       <legend id="tserver"></legend>
@@ -463,13 +468,30 @@ async function sendVolume(s) {
   renderSites();
 }
 
+const callerName = (last) => !last ? "unbekannt" : last.name && last.name !== last.number ? `${last.number} (${last.name})` : last.number;
+const clock = (time, seconds) => new Date(time * 1000).toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit", ...(seconds && { second: "2-digit" }) });
+let seenCall;  // Beginn des letzten bekannten Anrufs, undefined = noch nie nachgesehen
+function renderCall() {
+  const phone = sites[0]?.online ? sites[0].info.phone : null;
+  $("callinfo").hidden = !phone;
+  if (!phone) return;
+  const last = phone.last;
+  $("callinfo").textContent = phone.calling ? `📞 Anruf läuft: ${callerName(last)}`
+    : (phone.online ? "📞 Telefon bereit." : "📞 Telefon nicht angemeldet.") + (last ? ` Letzter Anruf: ${callerName(last)}, ${clock(last.time)}` : "");
+  const begun = last?.time ?? null;
+  if (seenCall !== undefined && begun && begun !== seenCall) toast(`📞 Anruf von ${callerName(last)}`, "ok");
+  seenCall = begun;
+}
+
 function renderSites() {
+  renderCall();
   for (const s of sites) {
     const isLive = talk && talk.conns.some((c) => c.site === s && c.state === "open");
     let sub = "nicht erreichbar";
     if (s.online) {
       sub = "bereit";
-      if (s.info.talking) sub = "live";
+      if (s.info.phone?.calling) sub = `Anruf von ${callerName(s.info.phone.last)}`;
+      else if (s.info.talking) sub = "live";
       else if (s.info.playing) sub = "spielt " + ({ message: "Sprachnachricht", speech: "Textansage", vortrag: "Vortragsansage", button: "Pushbutton" }[s.info.playing] || s.info.playing.replace(/^clip:/, ""));
     }
     s.el.row.classList.toggle("sel", s.selected);
@@ -670,10 +692,10 @@ function showPhone(d) {
   const first = !tdata || tdata.user !== d.user;
   tdata = d;
   const ready = !!d.user && d.password_set;
-  const last = d.last ? ` Letzter Anruf: ${d.last.number}${d.last.name && d.last.name !== d.last.number ? ` (${d.last.name})` : ""}, ${new Date(d.last.time * 1000).toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" })}.` : "";
+  const last = d.last ? ` Letzter Anruf: ${callerName(d.last)}, ${clock(d.last.time)}.` : "";
   $("tstate").textContent = (!ready ? "Noch nicht eingerichtet: Bitte unten Nummer und Passwort speichern."
     : !d.enabled ? "Ausgeschaltet: Anrufe kommen nicht an."
-    : d.calling ? `Anruf läuft: ${d.last?.number || ""}`
+    : d.calling ? `Anruf läuft: ${callerName(d.last)}`
     : d.online ? `Bereit. Anrufe auf ${d.user} sind live am Horn zu hören.`
     : d.error ? `Nicht angemeldet: ${d.error}` : "Wird angemeldet …") + (d.calling ? "" : last);
   $("ttoggle").textContent = d.enabled ? "Telefon ausschalten" : "Telefon einschalten";
@@ -685,6 +707,13 @@ function showPhone(d) {
   if (first) $("tuser").value = d.user;
   $("tpass").placeholder = d.password_set ? "gespeichert" : "";
   $("thang").hidden = !d.calling;
+  const lines = [...d.events].reverse().map((e) => {  // Neustes zuoberst. Namen kommen von aussen, darum nur als Text
+    const li = document.createElement("li");
+    li.textContent = `${clock(e.time, true)}  ${e.text}${e.count > 1 ? ` (${e.count}×)` : ""}`;
+    return li;
+  });
+  if (!lines.length) lines.push(Object.assign(document.createElement("li"), { textContent: "Noch nichts passiert." }));
+  $("tlog").replaceChildren(...lines);
 }
 async function phoneApi(path, body) {
   try {
@@ -701,13 +730,13 @@ $("phonebtn").onclick = async () => {
   if (await phoneApi("/admin/phone")) $("tdlg").showModal();
 };
 setInterval(async () => {
-  if (!$("tdlg").open) return;
+  if (!$("tdlg").open || !tdata) return;
   const before = tdata;
   try {
     const d = await api(sites[0], "/admin/phone");
     if (tdata === before) showPhone(d);  // inzwischen nichts geändert
   } catch { /* der nächste Versuch folgt */ }
-}, 2000);
+}, 1000);
 $("tclose").onclick = () => $("tdlg").close();
 $("tdlg").addEventListener("close", () => { $("tpass").value = ""; });
 $("ttoggle").onclick = () => phoneApi("/admin/phone", { enabled: !tdata.enabled });

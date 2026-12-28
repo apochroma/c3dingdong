@@ -702,6 +702,8 @@ def make_app(cfg):
             "name": cfg.name,
             "talking": state["talking"],
             "playing": player.kind if player.busy else None,
+            "phone": None if visitor or not phone_settings.data["enabled"] else {
+                "online": phone.online, "calling": phone.call is not None, "last": last_call or None},
             "clips": list_clips(),
             "chime": cfg.chime or None,
             "library": True,  # Clips abrufen und umbenennen wird unterstützt
@@ -869,7 +871,8 @@ def make_app(cfg):
         d = phone_settings.data
         return web.json_response({"ok": True, **{k: v for k, v in d.items() if k != "password"},
                                   "password_set": bool(d["password"]), "online": phone.online, "error": phone.error,
-                                  "calling": phone.call is not None, "last": last_call or None})
+                                  "calling": phone.call is not None, "last": last_call or None,
+                                  "events": list(phone.events)})
 
     async def phone_get(request):
         return phone_info()

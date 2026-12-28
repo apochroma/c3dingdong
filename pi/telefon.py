@@ -7,6 +7,7 @@ SIP und Sprache kommen nur von der Anlage, an die sich der Pi angemeldet hat. Be
 """
 import array
 import asyncio
+import collections
 import hashlib
 import logging
 import math
@@ -17,6 +18,7 @@ import struct
 import time
 
 RATE = 8000
+EVENTS = 40             # so viele Einträge behält das Protokoll
 FRAME = 160             # 20 ms
 REGISTER_S = 300        # so lange soll eine Anmeldung gelten
 KEEPALIVE_S = 20        # hält den Weg durch die Firewall offen
@@ -112,6 +114,12 @@ def caller_of(msg):
     return clean(number) or "unbekannt", clean(name or plain)
 
 
+def offered(body):
+    """Was die Anlage an Sprache anbietet, kurz fürs Protokoll."""
+    lines = re.findall(r"(?m)^m=([ -~]{1,60})", body)
+    return ", ".join(lines[:3]) or "keine Angabe"
+
+
 def read_offer(body):
     """Wählt aus dem SDP-Angebot die Sprachverbindung: (Adresse, Port, Codec, Zeilen für die Antwort)."""
     session, *media = re.split(r"(?m)^(?=m=)", body.replace("\r\n", "\n"))
@@ -146,6 +154,7 @@ class Voice:
         self.a1, self.a2 = -2 * math.cos(w) / a0, (1 - alpha) / a0
         self.x1 = self.x2 = self.y1 = self.y2 = 0.0
         self.level, self.gain = SPEECH_LEVEL / 2, 2.0
+        self.loudest = 0.0
 
     def process(self, payload, data):
         table, out, power = DECODE[payload], [], 0.0
@@ -158,6 +167,7 @@ class Voice:
             power += y * y
         self.x1, self.x2, self.y1, self.y2 = x1, x2, y1, y2
         level = math.sqrt(power / max(1, len(out)))
+        self.loudest = max(self.loudest, level)
         if level > GATE:
             self.level += (level - self.level) * (0.4 if level > self.level else 0.03)
         gain, target = self.gain, min(MAX_GAIN, SPEECH_LEVEL / self.level)
@@ -176,7 +186,9 @@ class Voice:
 class Call(asyncio.DatagramProtocol):
     """Ein angenommener Anruf. Liefert über frames() Sprache als PCM 16 bit, 8 kHz, mono."""
 
-    def __init__(self, invite, offer):
+    def __init__(self, invite, offer, note):
+        self.note = note
+        self.packets = 0
         self.invite = invite
         self.number, self.name = caller_of(invite)
         self.tag = secrets.token_hex(6)
@@ -220,6 +232,9 @@ class Call(asyncio.DatagramProtocol):
             return
         self.sequence = sequence
         self.heard = time.monotonic()
+        self.packets += 1
+        if self.packets == 1:
+            self.note("Sprache kommt beim Pi an")
         if end > start and self.queue.qsize() < 25:  # höchstens eine halbe Sekunde Rückstand
             self.queue.put_nowait((data[1] & 0x7F, data[start:end]))
 
@@ -248,10 +263,19 @@ class Call(asyncio.DatagramProtocol):
                 self.queue.put_nowait(None)
                 break
         self.tones = list(BEEP[self.payload])
+        self.note("Piepton gesendet, der Anrufer ist jetzt live")
 
     async def frames(self):
         while (item := await self.queue.get()) is not None:
             yield self.voice.process(*item)
+
+    def summary(self):
+        text = f"Beendet nach {round(time.monotonic() - self.started)} s: {self.reason}. "
+        if not self.packets:
+            return text + "Es kam keine Sprache an"
+        loud = self.voice.loudest
+        return text + f"{self.packets} Sprachpakete, " + (
+            "aber nur Stille" if loud <= GATE else "Anrufer sehr leise" if loud < SPEECH_LEVEL / MAX_GAIN else "Lautstärke gut")
 
     def sdp(self, ip):
         port = self.transport.get_extra_info("sockname")[1]
@@ -276,7 +300,16 @@ class Phone(asyncio.DatagramProtocol):
         self.serving = set()
         self.transport = None
         self.waiting = {}
+        self.events = collections.deque(maxlen=EVENTS)
         self.answers = {}   # Antworten auf Anfragen, falls die Anlage sie wiederholt
+
+    def note(self, text):
+        """Eintrag fürs Protokoll in der App. Wiederholungen werden gezählt statt neu eingetragen."""
+        last = self.events[-1] if self.events else None
+        if last and last["text"] == text:
+            last.update(time=time.time(), count=last["count"] + 1)
+        else:
+            self.events.append({"time": time.time(), "text": text, "count": 1})
 
     def reload(self):
         """Einstellungen haben sich geändert: neu anmelden oder abmelden."""
@@ -296,6 +329,7 @@ class Phone(asyncio.DatagramProtocol):
                 except (SipError, OSError) as e:
                     self.error, pause = str(e) or "Die Telefonanlage antwortet nicht", RETRY_S
                 if self.error:
+                    self.note(f"Nicht angemeldet: {self.error}")
                     log.warning("Telefon nicht angemeldet: %s", self.error)
             if pause != 0:
                 try:
@@ -323,6 +357,7 @@ class Phone(asyncio.DatagramProtocol):
             while not self.changed.is_set():
                 valid = await self.register(REGISTER_S)
                 if not self.online:
+                    self.note(f"Angemeldet als {user} bei {host}")
                     log.info("Telefon angemeldet: %s bei %s", user, host)
                 self.online = True
                 renew = time.monotonic() + max(20, valid * 0.6)
@@ -341,6 +376,7 @@ class Phone(asyncio.DatagramProtocol):
                     await asyncio.wait(set(self.serving), timeout=3)
                 if was_online:
                     await asyncio.wait_for(self.register(0), 2)
+                    self.note("Abgemeldet")
                     log.info("Telefon abgemeldet")
             except (SipError, OSError, asyncio.TimeoutError):
                 pass
@@ -478,12 +514,16 @@ class Phone(asyncio.DatagramProtocol):
             self.reply(msg, 405)
 
     def invited(self, msg, call, mine):
+        number, name = caller_of(msg)
+        who = f"Anruf von {number}" + (f" ({name})" if name and name != number else "")
         if msg["require"]:
+            self.note(f"{who} abgelehnt: Die Anlage verlangt «{msg['require'][:40]}»")
             self.reply(msg, 420, headers=[f"Unsupported: {msg['require']}"])
             return
         try:
             offer = read_offer(msg.body)
         except (ValueError, TypeError):
+            self.note(f"{who} abgelehnt: kein passender Codec, angeboten: {offered(msg.body)}")
             self.reply(msg, 488)
             return
         if msg.param("to", "tag"):  # Änderung im laufenden Gespräch, z. B. Halten
@@ -497,13 +537,14 @@ class Phone(asyncio.DatagramProtocol):
             return
         if mine:
             return  # Wiederholung, während gerade abgehoben wird
-        number, name = caller_of(msg)
         if call or self.changed.is_set() or not self.online or not self.accept(number, name):
+            self.note(f"{who} abgelehnt: besetzt")
             log.info("Anruf von %s: besetzt", number)
             self.reply(msg, 486)
             return
         self.reply(msg, 100)
-        self.call = Call(msg, offer)
+        self.note(f"{who} angenommen, Codec {CODECS[offer[2]]}")
+        self.call = Call(msg, offer, self.note)
         task = asyncio.ensure_future(self.handle(self.call))
         self.serving.add(task)
         task.add_done_callback(self.serving.discard)
@@ -527,6 +568,7 @@ class Phone(asyncio.DatagramProtocol):
             call.finish("beendet")
             for task in call.tasks:
                 task.cancel()
+            self.note(call.summary())
             if call.reason != "aufgelegt":
                 await self.goodbye(call)
         finally:
