@@ -860,7 +860,7 @@ $("deven").onclick = async () => {
     if (!even) showEven("Darauf ist fast nichts zu hören.");
     else {
       const db = 20 * Math.log10(speechLevel(toFloat(even)) / speechLevel(toFloat(new Int16Array(pcm))));
-      if (Math.abs(db) < 1) showEven("Ist schon gleich laut wie die Textansagen.");
+      if (Math.abs(db) < 1) showEven("Ist schon laut genug.");
       else {
         e.even = wavBlob([even.buffer], even.length);
         playEdit();
@@ -1138,9 +1138,10 @@ function wavBlob(frames, samples) {
   return new Blob([h.buffer, ...frames], { type: "audio/wav" });
 }
 
-// Bringt eine fertige Aufnahme auf denselben Pegel wie die Textansagen, egal wie laut gesprochen wurde.
+// Bringt eine fertige Aufnahme auf einen festen Pegel, egal wie laut gesprochen wurde.
+// Er liegt rund 5 dB über den Textansagen, so kommen Aufnahmen am Horn besser durch.
 // Liefert die angeglichenen Samples oder null, wenn fast nichts zu hören ist.
-const SPEECH_LEVEL = 0.21, PEAK_LIMIT = 0.85, MAX_GAIN = 30;
+const SPEECH_LEVEL = 0.39, PEAK_LIMIT = 0.95, MAX_GAIN = 55;  // noch lauter würde hörbar verzerren
 const toFloat = (pcm) => Float32Array.from(pcm, (v) => v / 32768);
 function speechLevel(x) {
   const step = TARGET_RATE / 50, power = [];  // 20 ms
@@ -1176,7 +1177,7 @@ function evenLevel(frames, samples) {
   const before = speechLevel(x);
   if (before < 0.001) return null;
   let factor = Math.min(MAX_GAIN, SPEECH_LEVEL / before), out = limitPeaks(x, factor);
-  for (let i = 0; i < 3; i++) {  // das Abregeln der Spitzen macht leiser: nachstellen
+  for (let i = 0; i < 6; i++) {  // das Abregeln der Spitzen macht leiser: nachstellen
     factor = Math.min(MAX_GAIN, factor * SPEECH_LEVEL / speechLevel(out));
     out = limitPeaks(x, factor);
   }

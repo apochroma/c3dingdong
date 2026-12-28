@@ -45,8 +45,8 @@ auf «Transalpin».
 
 ## Lautstärke
 
-Sprachnachrichten bringt die App nach der Aufnahme auf denselben Pegel wie die Textansagen, Spitzen werden
-abgeregelt. Live-Sprache und hinzugefügte Audiodateien bleiben unverändert.
+Sprachnachrichten bringt die App nach der Aufnahme auf einen festen Pegel, rund 5 dB über den
+Textansagen. Spitzen werden abgeregelt. Live-Sprache und hinzugefügte Audiodateien bleiben unverändert.
 Einzelne Töne in der Bibliothek gleicht der Admin über «⋯» mit «Lautstärke angleichen» an. Gespeichert wird
 erst nach dem Anhören, das Original wird dabei ersetzt.
 
