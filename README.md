@@ -43,6 +43,11 @@ Das Script ersetzt `intercom.py`, `tts_worker.py`, `index.html` und `manifest.we
 Stimmen und setzt den Standortnamen
 auf «Transalpin».
 
+## Lautstärke
+
+Sprachnachrichten bringt die App nach der Aufnahme auf denselben Pegel wie die Textansagen, Spitzen werden
+abgeregelt. Live-Sprache und hinzugefügte Audiodateien bleiben unverändert.
+
 ## Ansagen vor Vorträgen
 
 Unter «Fahrplan» schaltet der Admin automatische Ansagen ein: 10 Minuten vor jedem Vortrag mit Uhrzeit,
