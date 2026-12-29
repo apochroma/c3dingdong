@@ -91,6 +91,7 @@ sind nicht verschlüsselt. Einen anderen Server als `voip.eventphone.de` stellt 
   Für Geräte mit wenig Rechenleistung kann der Admin dort auch unverschlüsselte Aufrufe über `http://` erlauben. Caddy
   reicht so nur `/button` weiter (`pi/button-http.sh`), und nur dieses Token gilt.
   Beschreibung zum Weitergeben: [docs/pushbutton-api.md](docs/pushbutton-api.md).
+  Als Überraschung kann nach zufällig 1 bis 10 kurzen Drücken (einstellbar) einmal ein anderer Ton kommen.
   Das Protokoll im Menü zeigt jeden Druck und bei Ablehnung den Grund, zum Beispiel weil noch etwas läuft.
   Statt eines Tons kann er den aktuellen Fahrplan vorlesen: pro Saal den nächsten Vortrag der kommenden 3 Stunden.
   Für langes Drücken (`/button?press=long`) lässt sich ein eigener Ton wählen.

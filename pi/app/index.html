@@ -346,6 +346,10 @@
     <select id="bclip" style="width:100%"></select>
     <label for="blong" style="margin-top:10px">Lang drücken</label>
     <select id="blong" style="width:100%"></select>
+    <label for="bsurprise" style="margin-top:10px">Überraschung bei kurzem Drücken</label>
+    <select id="bsurprise" style="width:100%"></select>
+    <label class="inline" id="broundsrow" style="margin-top:8px">kommt nach zufällig 1 bis
+      <select id="brounds"><option>3</option><option>5</option><option>10</option><option>20</option><option>50</option></select> Drücken</label>
     <p id="bplan" class="muted" style="margin:8px 0 0; overflow-wrap:anywhere" hidden></p>
     <label class="inline" style="margin-top:8px">Pause nach dem Ton
       <select id="bcool"><option value="0">keine</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
@@ -807,6 +811,10 @@ function showButton(d) {
   $("bclip").value = d.clip || "";
   $("blong").replaceChildren(new Option("Nichts", ""), ...sounds());
   $("blong").value = d.long || "";
+  $("bsurprise").replaceChildren(new Option("Keine", ""), ...d.clips.map((c) => new Option(pretty(c), c)));
+  $("bsurprise").value = d.surprise || "";
+  $("broundsrow").hidden = !d.surprise;
+  $("brounds").value = String(d.rounds);
   const reads = !!d.plan && [d.clip, d.long].includes(d.plan);
   $("bplan").hidden = !reads;
   $("bplan").textContent = d.plan_ready ? `Liest vor: ${d.plan_text}`
@@ -847,6 +855,8 @@ $("btoggle").onclick = () => buttonApi("/admin/button", { enabled: !bdata.enable
 $("bhttp").onchange = () => buttonApi("/admin/button", { http: $("bhttp").checked });
 $("bclip").onchange = () => buttonApi("/admin/button", { clip: $("bclip").value });
 $("blong").onchange = () => buttonApi("/admin/button", { long: $("blong").value || null });
+$("bsurprise").onchange = () => buttonApi("/admin/button", { surprise: $("bsurprise").value || null });
+$("brounds").onchange = () => buttonApi("/admin/button", { rounds: Number($("brounds").value) });
 $("bcool").onchange = () => buttonApi("/admin/button", { cooldown: Number($("bcool").value) });
 const testButton = (press) => async () => {
   try {

@@ -87,6 +87,9 @@ X-Token: <TOKEN>
 | `"@live"` | Jemand spricht live, in der App oder am Telefon |
 | `null` | Es ist still |
 
+Auch bei gleicher Einstellung kann ein kurzer Druck ab und zu einen anderen Ton spielen (Überraschung). Darum immer
+`playing` auswerten und nicht von «kurz» auf einen bestimmten Ton schliessen.
+
 Unbekannte Namen mit `@` bitte wie eine gewöhnliche Ansage behandeln, es können neue dazukommen. Der Admin kann
 Töne umbenennen oder andere wählen, die Animation braucht darum immer auch einen Standard.
 

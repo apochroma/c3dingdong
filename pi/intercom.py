@@ -155,9 +155,11 @@ class Guest:
                 data[key] = value
             elif key == "cooldown" and type(value) is int and 0 <= value <= 3600:
                 data[key] = value
-            elif key in ("clip", "long") and key in data and isinstance(value, str) and (value == PLAN or CLIP_NAME.match(value)):
+            elif key in ("clip", "long", "surprise") and key in data and isinstance(value, str) and (value == PLAN or CLIP_NAME.match(value)):
                 data[key] = value
-            elif key == "long" and key in data and value is None:  # langes Drücken macht nichts
+            elif key in ("long", "surprise") and key in data and value is None:  # nichts gewählt
+                data[key] = value
+            elif key == "rounds" and key in data and type(value) is int and 1 <= value <= 100:
                 data[key] = value
             else:
                 raise ValueError(f"Ungültige Einstellung: {key}")
@@ -182,8 +184,22 @@ class Button(Guest):
 
     LABEL = "Pushbutton"
     FLAGS = ("enabled", "http")  # http: auch unverschlüsselte Aufrufe annehmen
-    DEFAULTS = {"enabled": False, "http": False, "clip": None, "long": None, "cooldown": 5}  # clip: kurz gedrückt, long: lang
-    SOUNDS = ("clip", "long")
+    DEFAULTS = {"enabled": False, "http": False, "clip": None, "long": None, "cooldown": 5,  # clip: kurz gedrückt, long: lang
+                "surprise": None, "rounds": 10}  # nach 1 bis rounds kurzen Drücken kommt einmal surprise
+    SOUNDS = ("clip", "long", "surprise")
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.shuffle()
+
+    def shuffle(self):
+        """Würfelt, wie viele kurze Drücke bis zur Überraschung noch normal klingen."""
+        self.left = 1 + secrets.randbelow(self.data["rounds"])
+
+    def change(self, new):
+        super().change(new)
+        if "surprise" in new or "rounds" in new:
+            self.shuffle()
 
     def replace_clip(self, old, new):
         """Ein Ton heisst jetzt anders (new) oder wurde gelöscht (None)."""
@@ -674,7 +690,8 @@ def make_app(cfg):
         answer = json.loads(resp.text)
         started = answer.get("playing")
         note_press(request, resp.status, answer.get("error") or
-                   f"spielt {'den Fahrplan' if started == PLAN else started}")
+                   f"spielt {'den Fahrplan' if started == PLAN else started}"
+                   + (" (Überraschung)" if request.get("surprised") else ""))
         return resp
 
     @web.middleware
@@ -799,6 +816,10 @@ def make_app(cfg):
         if length not in ("short", "long"):
             return err(400, "press muss short, long oder status sein")
         name = button.data["long" if length == "long" else "clip"]
+        surprise = button.data["surprise"] if length == "short" else None
+        surprised = bool(surprise) and button.left <= 0 and (clips / f"{surprise}.wav").is_file()
+        if surprised:
+            name = surprise
         path = clips / f"{name}.wav"
         if name == PLAN:
             if not plan_ready():
@@ -823,6 +844,11 @@ def make_app(cfg):
         finally:
             state["preparing"] -= 1
         button.uses += 1
+        if surprised:  # erst jetzt: ein abgelehnter Druck soll die Überraschung nicht verbrauchen
+            button.shuffle()
+        elif surprise:
+            button.left -= 1
+        request["surprised"] = surprised
         log.info("Pushbutton %s: %s", "lang" if length == "long" else "kurz", name)
         return web.json_response({"ok": True, "playing": name})
 
@@ -864,6 +890,8 @@ def make_app(cfg):
             new = dict(await request.json())
             clip = new.get("clip", button.data["clip"])
             known = list_clips()
+            if new.get("surprise") not in [None, *known]:
+                return err(400, "Diesen Ton gibt es in der Bibliothek nicht")
             if PLAN in (clip, new.get("long")):
                 if not speech.voices():
                     return err(501, "Die Sprachausgabe ist auf diesem Pi nicht installiert")
