@@ -522,7 +522,7 @@ function renderSites() {
       sub = "bereit";
       if (s.info.phone?.calling) sub = `Anruf von ${callerName(s.info.phone.last)}`;
       else if (s.info.talking) sub = "live";
-      else if (s.info.playing) sub = "spielt " + ({ message: "Sprachnachricht", speech: "Textansage", vortrag: "Vortragsansage", button: "Pushbutton" }[s.info.playing] || s.info.playing.replace(/^clip:/, ""));
+      else if (s.info.playing) sub = "spielt " + ({ message: "Sprachnachricht", speech: "Textansage", vortrag: "Vortragsansage", button: `${s.info.sound === "@fahrplan" ? "Fahrplan" : pretty(s.info.sound || "")} (Pushbutton)` }[s.info.playing] || s.info.playing.replace(/^clip:/, ""));
     }
     s.el.row.classList.toggle("sel", s.selected);
     s.el.check.checked = s.selected;

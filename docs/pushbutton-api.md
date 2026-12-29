@@ -45,7 +45,7 @@ Immer JSON. Bei Erfolg kommt die Antwort sofort beim Start, nicht erst am Ende d
 {"ok": true, "playing": "gong"}
 ```
 
-`playing` ist der Name des Tons oder `@fahrplan`. Bei Fehlern steht in `error` ein Text für Menschen,
+`playing` ist der Name des Tons, der im Admin-Bereich gewählt ist, oder `@fahrplan`. Bei Fehlern steht in `error` ein Text für Menschen,
 er kann sich ändern. Bitte nur den Statuscode auswerten:
 
 ```json
@@ -55,7 +55,7 @@ er kann sich ändern. Bitte nur den Statuscode auswerten:
 | Status | Bedeutung | Was der Button tun soll |
 |---|---|---|
 | 200 | Wird abgespielt | Bestätigen, z. B. LED grün |
-| 400 | `press` ist weder `short` noch `long` | Fehler im Code beheben |
+| 400 | `press` ist weder `short`, `long` noch `status` | Fehler im Code beheben |
 | 401 | Token falsch oder ersetzt | Neuen Token besorgen |
 | 403 | Button im Admin-Bereich ausgeschaltet, oder HTTP nicht erlaubt | Beim Admin melden |
 | 404 | Für kurzes oder langes Drücken ist kein Ton gewählt | Beim Admin melden |
@@ -65,13 +65,41 @@ er kann sich ändern. Bitte nur den Statuscode auswerten:
 
 Andere Codes ab 500 (z. B. 502): Der Lautsprecher ist gerade nicht erreichbar.
 
+## Was läuft gerade? (für Animationen)
+
+`press=status` löst nichts aus und sagt, was am Horn zu hören ist:
+
+```
+GET /button?press=status
+X-Token: <TOKEN>
+```
+
+```json
+{"ok": true, "playing": "Explosion"}
+```
+
+| `playing` | Bedeutung |
+|---|---|
+| `"Explosion"`, `"gong"`, … | Ton aus der Bibliothek, genau so geschrieben wie dort gespeichert |
+| `"@fahrplan"` | Der Fahrplan wird nach einem Druck vorgelesen |
+| `"@vortrag"` | Automatische Ansage vor einem Vortrag |
+| `"@speech"`, `"@message"` | Textansage, Sprachnachricht |
+| `"@live"` | Jemand spricht live, in der App oder am Telefon |
+| `null` | Es ist still |
+
+Unbekannte Namen mit `@` bitte wie eine gewöhnliche Ansage behandeln, es können neue dazukommen. Der Admin kann
+Töne umbenennen oder andere wählen, die Animation braucht darum immer auch einen Standard.
+
+Wer nur auf den eigenen Druck reagiert, braucht diese Abfrage für den Start nicht: Der Name steht schon in der
+Antwort auf den Druck. Um das Ende zu erkennen, einmal pro Sekunde abfragen, bis `playing` sich ändert.
+
 ## Regeln für den Button
 
 - **Pro Druck genau eine Anfrage**, kurz oder lang, nie beides. Taster entprellen.
 - Kurz beim Loslassen senden, lang sofort nach 1 Sekunde Halten. Beim Loslassen danach nichts mehr senden.
 - **Nie automatisch wiederholen**, auch nicht nach einem Timeout: Der Ton kann trotzdem gestartet sein.
 - Timeout 10 Sekunden.
-- Nicht regelmässig abfragen, ob der Dienst läuft. Jeder Aufruf löst aus.
+- Zum Nachsehen nur `press=status` verwenden, höchstens einmal pro Sekunde. Jeder andere Aufruf löst aus.
 
 ## Beispiel: curl
 

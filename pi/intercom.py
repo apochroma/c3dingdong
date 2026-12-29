@@ -26,7 +26,8 @@ HTTP-Schnittstelle (Token per ?token=... oder Header X-Token):
   GET|POST /admin/fahrplan  Automatische Ansagen vor Vorträgen ansehen / ändern
   POST /admin/fahrplan/test Die nächste Vortragsansage jetzt abspielen
   GET|POST /button          Pushbutton: spielt den im Admin-Bereich gewählten Ton oder liest den Fahrplan vor,
-                            mit press=long das, was für langes Drücken gewählt ist
+                            mit press=long das, was für langes Drücken gewählt ist.
+                            press=status löst nichts aus und sagt, was gerade läuft
   GET|POST /admin/button    Pushbutton ansehen / ändern (Ton, Pause, ein/aus)
   POST /admin/button/new    Neues Pushbutton-Token, das alte gilt sofort nicht mehr
   GET|POST /admin/phone     Telefon ansehen / ändern: Wer die Nummer anruft, spricht live über das Horn
@@ -594,6 +595,7 @@ def make_app(cfg):
     state_file = Path(cfg.state)
     guest = Guest(state_file.with_name("guest.json"))
     button = Button(state_file.with_name("button.json"))
+    pressed = {"sound": None}  # was der Pushbutton zuletzt gestartet hat
     presses = telefon.Journal()  # jeder Druck auf den Pushbutton, auch abgelehnte
     phone_settings = PhoneSettings(state_file.with_name("phone.json"))
     last_call = {}  # wer zuletzt angerufen hat, nur im Speicher
@@ -666,6 +668,8 @@ def make_app(cfg):
             log.info("Pushbutton %s", text)
 
     async def press_logged(request):
+        if request.query.get("press") == "status":  # für Animationen: nur nachsehen, nichts auslösen
+            return web.json_response({"ok": True, "playing": now_playing()})
         resp = await press(request)
         answer = json.loads(resp.text)
         started = answer.get("playing")
@@ -676,7 +680,7 @@ def make_app(cfg):
     @web.middleware
     async def cors_and_auth(request, handler):
         resp = await checked(request, handler)
-        if request.path == "/button" and request.get("denied"):
+        if request.path == "/button" and request.get("denied") and request.query.get("press") != "status":
             note_press(request, resp.status, request["denied"])
         return resp
 
@@ -739,6 +743,16 @@ def make_app(cfg):
         return web.Response(body=path.read_bytes(), content_type=APP_FILES[name],
                             headers=APP_HEADERS)
 
+    def now_playing():
+        """Name des Tons, der gerade läuft, oder None. Was kein Ton der Bibliothek ist, beginnt mit @."""
+        if state["talking"]:
+            return "@live"
+        if not player.busy:
+            return None
+        if player.kind == "button":
+            return pressed["sound"]
+        return player.kind[5:] if player.kind.startswith("clip:") else f"@{player.kind}"
+
     async def status(request):
         visitor = is_guest(request)
         return web.json_response({
@@ -748,6 +762,7 @@ def make_app(cfg):
             "name": cfg.name,
             "talking": state["talking"],
             "playing": player.kind if player.busy else None,
+            "sound": now_playing(),
             "phone": None if visitor or not phone_settings.data["enabled"] else {
                 "volume": phone_settings.data["volume"], "online": phone.online, "calling": phone.call is not None, "last": last_call or None},
             "clips": list_clips(),
@@ -782,7 +797,7 @@ def make_app(cfg):
         """Pushbutton gedrückt. Die Anfrage sagt nur, ob kurz oder lang, die Töne stehen fest."""
         length = request.query.get("press", "short")
         if length not in ("short", "long"):
-            return err(400, "press muss short oder long sein")
+            return err(400, "press muss short, long oder status sein")
         name = button.data["long" if length == "long" else "clip"]
         path = clips / f"{name}.wav"
         if name == PLAN:
@@ -797,6 +812,7 @@ def make_app(cfg):
             if left > 0:
                 return err(429, f"Kurze Pause: in {int(left) + 1} Sekunden geht es weiter")
         new_request()
+        pressed["sound"] = name
         state["by_guest"] = False
         state["preparing"] += 1  # ein prellender Taster darf nicht zweimal auslösen
         try:
