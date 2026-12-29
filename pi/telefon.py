@@ -1,16 +1,19 @@
 """
 Telefon-Anschluss über SIP: meldet sich bei einer Telefonanlage an (z. B. Eventphone), hebt Anrufe
-sofort ab und liefert die Sprache des Anrufers. Nur ankommende Anrufe, SIP über UDP, G.711.
+sofort ab, spielt dem Anrufer Töne vor, erkennt Zifferntasten und liefert seine Sprache.
+Nur ankommende Anrufe, SIP über UDP, G.711.
 
 SIP und Sprache kommen nur von der Anlage, an die sich der Pi angemeldet hat. Beide Verbindungen
 öffnet der Pi von sich aus, in der Firewall braucht es darum keinen offenen Port.
 """
 import array
 import asyncio
+import bisect
 import collections
 import hashlib
 import logging
 import math
+import operator
 import re
 import secrets
 import socket
@@ -24,6 +27,7 @@ REGISTER_S = 300        # so lange soll eine Anmeldung gelten
 KEEPALIVE_S = 20        # hält den Weg durch die Firewall offen
 RETRY_S = 20
 RETRY_LOGIN_S = 600     # nach falschem Passwort selten versuchen, sonst sperrt die Anlage den Pi aus
+GUIDE_S = 60            # so viel einer Anleitung hört der Anrufer höchstens
 SILENCE_S = 15          # kommt so lange keine Sprache an, ist die Verbindung abgerissen
 SPEECH_LEVEL = 0.2      # Zielpegel, wie bei den Textansagen
 MAX_GAIN = 6            # mehr würde Nebengeräusche und Rückkopplung hochziehen
@@ -55,19 +59,105 @@ DECODE = {8: [_alaw(c) for c in range(256)], 0: [_ulaw(c) for c in range(256)]}
 CODECS = {8: "PCMA", 0: "PCMU"}
 
 
-def _beep(payload):
-    """Kurzer Ton für den Anrufer: ab jetzt ist er zu hören."""
+def _encoder(payload):
+    """Tabelle von (Wert + 32768) >> 3 zum Code mit dem nächsten Wert."""
     table = sorted((value, code) for code, value in enumerate(DECODE[payload]))
-    values = [v for v, _ in table]
-    out = bytearray()
-    for i in range(FRAME * 12):
-        want = 6000 * math.sin(2 * math.pi * 880 * i / RATE) * min(1, i / 80, (FRAME * 12 - i) / 80)
-        out.append(table[min(range(256), key=lambda k: abs(values[k] - want))][1])
-    return [bytes(out[i:i + FRAME]) for i in range(0, len(out), FRAME)]
+    middles = [(a[0] + b[0]) / 2 for a, b in zip(table, table[1:])]
+    return bytes(table[bisect.bisect(middles, value)][1] for value in range(-32768, 32768, 8))
 
 
-BEEP = {payload: _beep(payload) for payload in CODECS}
+ENCODE = {payload: _encoder(payload) for payload in CODECS}
 SILENCE = {8: b"\xd5" * FRAME, 0: b"\xff" * FRAME}
+
+
+def for_caller(samples):
+    """Macht aus Werten von -1 bis 1 Pakete für den Anrufer, für jeden Codec: {Codec: [Paket, ...]}."""
+    steps = [int(max(-1, min(1, s)) * 32767) + 32768 >> 3 for s in samples]
+    steps += [4096] * (-len(steps) % FRAME)
+    out = {}
+    for payload, table in ENCODE.items():
+        data = bytes(map(table.__getitem__, steps))
+        out[payload] = [data[i:i + FRAME] for i in range(0, len(data), FRAME)]
+    return out
+
+
+def _tone(hertz, frames=12):
+    count = FRAME * frames
+    return [0.18 * math.sin(2 * math.pi * hertz * i / RATE) * min(1, i / 80, (count - i) / 80) for i in range(count)]
+
+
+BEEP = for_caller(_tone(880))      # ab jetzt ist der Anrufer zu hören, oder: Taste angenommen
+DENIED = for_caller(_tone(330, 7) + [0.0] * FRAME * 4 + _tone(330, 7))  # diese Taste geht gerade nicht
+
+
+def guide_audio(wav):
+    """Rechnet eine geprüfte WAV-Datei (44 Byte Kopf, 16 bit) in Telefonqualität um. Dauert auf dem Pi Sekunden."""
+    channels, rate = struct.unpack_from("<HI", wav, 22)
+    data = array.array("h", wav[44:44 + GUIDE_S * rate * channels * 2])
+    if channels == 2:
+        data = array.array("h", ((a + b) // 2 for a, b in zip(data[::2], data[1::2])))
+    # Tiefpass bei 3400 Hz, sonst klingt Sprache nach dem Verkleinern der Abtastrate schrill
+    half, cutoff, phases = math.ceil(8 * rate / RATE), 6800 / rate, []
+    for phase in range(32):
+        row = []
+        for k in range(-half, half + 1):
+            x = k - phase / 32
+            y = math.pi * cutoff * x
+            row.append((math.sin(y) / y if y else 1.0) * (0.5 + 0.5 * math.cos(math.pi * x / (half + 1))))
+        total = sum(row)
+        phases.append([v / total for v in row])
+    padded = array.array("h", bytes(2 * half)) + data + array.array("h", bytes(2 * half + 2))
+    out = []
+    for i in range(len(data) * RATE // rate):
+        at, part = divmod(i * rate * 32 // RATE, 32)
+        out.append(sum(map(operator.mul, phases[part], padded[at:at + 2 * half + 1])) / 32768)
+    loud = math.sqrt(sum(v * v for v in out) / max(1, len(out)))
+    gain = min(0.12 / max(loud, 1e-4), 0.9 / max(1e-4, max(map(abs, out), default=0)))
+    return for_caller([v * gain for v in out])
+
+
+class Keys:
+    """Erkennt Zifferntasten an ihren zwei Tönen, falls die Anlage sie nicht als eigene Pakete meldet."""
+
+    LOW, HIGH = (697, 770, 852, 941), (1209, 1336, 1477)
+    NAMES = ("123", "456", "789", "*0#")
+
+    def __init__(self):
+        self.factors = [2 * math.cos(2 * math.pi * f / RATE) for f in self.LOW + self.HIGH]
+        self.samples = []
+        self.seen, self.count, self.held = None, 0, None
+
+    def find(self, samples):
+        energy = sum(x * x for x in samples)
+        if energy < len(samples) * 300 ** 2:
+            return None
+        powers = []
+        for factor in self.factors:
+            a = b = 0.0
+            for x in samples:
+                a, b = x + factor * a - b, a
+            powers.append(a * a + b * b - factor * a * b)
+        low, high = powers[:4], powers[4:]
+        l, h = max(low), max(high)
+        # Fast alles muss in genau zwei ähnlich lauten Tönen stecken, sonst ist es Sprache oder Musik
+        if (2 * (l + h) < 0.5 * len(samples) * energy or not 0.1 < l / h < 10
+                or sorted(low)[-2] * 4 > l or sorted(high)[-2] * 4 > h):
+            return None
+        return self.NAMES[low.index(l)][high.index(h)]
+
+    def feed(self, payload, data):
+        """Liefert eine neu gedrückte Taste oder None. Sie zählt nach 40 ms und erst nach dem Loslassen wieder."""
+        self.samples += map(DECODE[payload].__getitem__, data)
+        pressed = None
+        while len(self.samples) >= FRAME:
+            key = self.find(self.samples[:FRAME])
+            del self.samples[:FRAME]
+            self.count = self.count + 1 if key == self.seen else 1
+            self.seen = key
+            if self.count == 2 and key != self.held:
+                self.held = key
+                pressed = key or pressed
+        return pressed
 
 
 class Journal(collections.deque):
@@ -138,10 +228,10 @@ def offered(body):
 
 
 def read_offer(body):
-    """Wählt aus dem SDP-Angebot die Sprachverbindung: (Adresse, Port, Codec, Zeilen für die Antwort)."""
+    """Wählt aus dem SDP-Angebot die Sprachverbindung: (Adresse, Port, Codec, Zeilen für die Antwort, Nummer der Tastenpakete)."""
     session, *media = re.split(r"(?m)^(?=m=)", body.replace("\r\n", "\n"))
     address = lambda part: (re.search(r"(?m)^c=IN IP4 (\d+\.\d+\.\d+\.\d+)", part) or [None, None])[1]
-    chosen, lines = None, []
+    chosen, lines, events = None, [], None
     for part in media:
         kind, port, proto, *formats = part.split("\n", 1)[0][2:].split()
         payload = next((int(f) for f in formats if f in ("8", "0")), None)
@@ -154,10 +244,16 @@ def read_offer(body):
         way = re.search(r"(?m)^a=(sendonly|recvonly|inactive)\s*$", part) or re.search(
             r"(?m)^a=(sendonly|recvonly|inactive)\s*$", session)
         way = {"sendonly": "recvonly", "recvonly": "sendonly", "inactive": "inactive"}.get(way and way[1], "sendrecv")
-        lines.append((None, f"RTP/AVP {payload}\r\na=rtpmap:{payload} {CODECS[payload]}/{RATE}\r\na=ptime:20\r\na={way}"))
+        found = re.search(r"(?mi)^a=rtpmap:(\d+) telephone-event/8000\s*$", part)
+        keys = ""
+        if found and found[1] in formats and 96 <= int(found[1]) < 128:  # Zifferntasten kommen als eigene Pakete
+            events = int(found[1])
+            keys = f"a=rtpmap:{events} telephone-event/{RATE}\r\na=fmtp:{events} 0-15\r\n"
+        lines.append((None, f"RTP/AVP {payload}{f' {events}' if keys else ''}\r\n"
+                            f"a=rtpmap:{payload} {CODECS[payload]}/{RATE}\r\n{keys}a=ptime:20\r\na={way}"))
     if not chosen:
         raise ValueError("kein passender Codec")
-    return (*chosen, lines)
+    return (*chosen, lines, events)
 
 
 class Voice:
@@ -215,13 +311,18 @@ class Call(asyncio.DatagramProtocol):
         self.invite = invite
         self.number, self.name = caller_of(invite)
         self.tag = secrets.token_hex(6)
-        self.address, self.port, self.payload, self.lines = offer
+        self.address, self.port, self.payload, self.lines, self.events = offer
         self.sdp_id = int(time.time())
         self.sdp_version = 0
         self.started = self.heard = time.monotonic()
         self.over = asyncio.Event()
         self.reason = None
         self.queue = asyncio.Queue()
+        self.live = False       # erst dann wird seine Sprache weitergegeben
+        self.digits = None      # Warteschlange für Zifferntasten, solange ein Menü läuft
+        self.keys = Keys()
+        self.key_stamp = None   # Zeitstempel des letzten Tastendrucks als Paket
+        self.key_last = None, None, 0.0
         self.voice = Voice()
         self.sequence = None
         self.tones = []
@@ -238,12 +339,17 @@ class Call(asyncio.DatagramProtocol):
             self.reason = reason
             self.over.set()
             self.queue.put_nowait(None)
+            if self.digits:
+                self.digits.put_nowait(None)
 
     def hangup(self):
         self.finish("aufgelegt vom Pi")
 
     def datagram_received(self, data, addr):
-        if addr[0] != self.address or len(data) < 13 or data[0] >> 6 != 2 or data[1] & 0x7F not in DECODE:
+        if addr[0] != self.address or len(data) < 13 or data[0] >> 6 != 2:
+            return
+        kind = data[1] & 0x7F
+        if kind not in DECODE and kind != self.events:
             return
         start = 12 + 4 * (data[0] & 15)
         if data[0] & 0x10 and len(data) >= start + 4:
@@ -255,11 +361,51 @@ class Call(asyncio.DatagramProtocol):
             return
         self.sequence = sequence
         self.heard = time.monotonic()
+        if kind == self.events:
+            stamp = struct.unpack_from(">I", data, 4)[0]
+            if end - start >= 4 and data[start] < 12 and stamp != self.key_stamp:  # jeder Druck kommt mehrfach
+                self.key_stamp = stamp
+                self.pressed("0123456789*#"[data[start]], "Paket")
+            return
         self.packets += 1
         if self.packets == 1:
             self.note("Sprache kommt beim Pi an")
-        if end > start and self.queue.qsize() < 25:  # höchstens eine halbe Sekunde Rückstand
-            self.queue.put_nowait((data[1] & 0x7F, data[start:end]))
+        if end > start and self.live and self.queue.qsize() < 25:  # höchstens eine halbe Sekunde Rückstand
+            self.queue.put_nowait((kind, data[start:end]))
+        if self.digits and self.key_stamp is None and (key := self.keys.feed(kind, data[start:end])):
+            self.pressed(key, "Ton")
+
+    def pressed(self, key, way):
+        """Eine Zifferntaste. Manche Anlagen melden denselben Druck auf zwei Wegen, dann zählt der erste."""
+        last, last_way, when = self.key_last
+        now = time.monotonic()
+        if key == last and way != last_way and now - when < 1:
+            return
+        self.key_last = key, way, now
+        if self.digits and self.digits.qsize() < 5:
+            self.digits.put_nowait(key)
+
+    def info(self, body):
+        """Zifferntaste als SIP-Nachricht."""
+        found = re.search(r"(?mi)^Signal\s*=\s*([0-9*#])\s*$", body) or re.fullmatch(r"\s*([0-9*#])\s*", body)
+        if found:
+            self.pressed(found[1], "SIP")
+
+    def open_menu(self):
+        self.digits = asyncio.Queue()
+        if self.over.is_set():
+            self.digits.put_nowait(None)
+
+    async def digit(self, timeout):
+        """Die nächste Taste, oder None: in dieser Zeit kam keine, oder der Anruf ist zu Ende."""
+        try:
+            return await asyncio.wait_for(self.digits.get(), timeout)
+        except asyncio.TimeoutError:
+            return None
+
+    def play(self, sound):
+        """Spielt dem Anrufer etwas vor, statt dem, was er gerade hört."""
+        self.tones = list(sound[self.payload])
 
     def error_received(self, exc):
         pass
@@ -280,12 +426,9 @@ class Call(asyncio.DatagramProtocol):
                 self.finish("keine Sprache mehr angekommen")
 
     def go(self):
-        """Ab jetzt zählt, was der Anrufer sagt: Früheres verwerfen und ihm einen Ton geben."""
-        while not self.queue.empty():
-            if self.queue.get_nowait() is None:
-                self.queue.put_nowait(None)
-                break
-        self.tones = list(BEEP[self.payload])
+        """Ab jetzt zählt, was der Anrufer sagt. Ein Ton zeigt es ihm an."""
+        self.digits, self.live = None, True
+        self.play(BEEP)
         self.note("Piepton gesendet, der Anrufer ist jetzt live")
 
     async def frames(self):
@@ -296,6 +439,8 @@ class Call(asyncio.DatagramProtocol):
         text = f"Beendet nach {round(time.monotonic() - self.started)} s: {self.reason}. "
         if not self.packets:
             return text + "Es kam keine Sprache an"
+        if not self.live:
+            return text + f"{self.packets} Sprachpakete"
         loud = self.voice.loudest
         return text + f"{self.packets} Sprachpakete, " + (
             "aber nur Stille" if loud <= GATE else "Anrufer sehr leise" if loud < SPEECH_LEVEL / MAX_GAIN else "Lautstärke gut")
@@ -526,6 +671,8 @@ class Phone(asyncio.DatagramProtocol):
             self.reply(msg, 200 if mine else 481, call.tag if mine else None)
         elif msg.method in ("OPTIONS", "INFO", "NOTIFY"):
             self.reply(msg, 200)
+            if mine and msg.method == "INFO":
+                call.info(msg.body)
         else:
             self.reply(msg, 405)
 
@@ -546,8 +693,9 @@ class Phone(asyncio.DatagramProtocol):
             if not mine or call.reason or msg.param("to", "tag") != call.tag or call.transport is None:
                 self.reply(msg, 481)
                 return
-            call.address, call.port, call.payload, call.lines = offer
+            call.address, call.port, call.payload, call.lines, call.events = offer
             call.sequence = None
+            call.tones = []  # könnte im bisherigen Codec sein
             call.sdp_version += 1
             self.reply(msg, 200, headers=[f"Contact: {self.contact}"], body=call.sdp(self.ip))
             return

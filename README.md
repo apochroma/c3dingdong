@@ -10,7 +10,7 @@ App: https://c3dingdong.krokodilbirne.work/app/
 | Pfad | Inhalt |
 |---|---|
 | `pi/intercom.py` | Server (Python, aiohttp) mit HTTP-Schnittstelle und Live-Sprache; Endpunkte stehen oben in der Datei |
-| `pi/telefon.py` | Telefon-Anschluss über SIP: nimmt Anrufe an und liefert die Sprache |
+| `pi/telefon.py` | Telefon-Anschluss über SIP: nimmt Anrufe an, erkennt Zifferntasten und liefert die Sprache |
 | `pi/tts_worker.py` | Sprachausgabe mit Piper, eine Frauen- und eine Männerstimme, dazu Englisch für den Fahrplan |
 | `pi/app/` | Bedien-App für Handy und Computer |
 | `pi/clips/` | Start-Clips für eine neue Installation |
@@ -69,6 +69,13 @@ Unter «Telefon» trägt der Admin Nummer und Passwort eines SIP-Anschlusses ein
 Wer die Nummer anruft, spricht live über das Horn: Gong, Piepton für den Anrufer, dann Sprache bis zum Auflegen
 oder bis die eingestellte Zeit um ist. Spricht schon jemand live, ist besetzt, laufende Töne werden unterbrochen.
 Beenden kann der Admin einen Anruf auch mit «Stopp». Eine Kontrolle, wer anruft, gibt es nicht.
+
+Statt gleich live zu sein, kann der Anrufer in ein Menü kommen («Menü mit Zifferntasten»): Im Hörer läuft eine Anleitung, jede
+Ziffer spielt den dafür gewählten Ton am Horn. Eine Ziffer kann auch einen zufälligen Ton spielen oder zur
+Live-Durchsage führen, `*` und `#` wiederholen die Anleitung. Sie spricht der Pi selbst, passend zu den belegten Ziffern,
+oder man wählt einen Ton aus der Bibliothek. Läuft am Horn schon etwas von jemand anderem, hört der Anrufer zwei tiefe Töne.
+Ziffern erkennt der Pi als RTP-Ereignis (RFC 4733), als SIP INFO und an den Tönen selbst.
+
 Die App zeigt laufende Anrufe auf der Startseite. Der Regler «Anrufe» darunter wirkt auch mitten im Gespräch, zusätzlich zur
 Gesamtlautstärke. Der Hörer hört das Horn mit: Was deutlich leiser ist als die Stimme, dämpft der Pi darum als Echo. Im Menü «Telefon» steht ein Protokoll zur Fehlersuche mit Anmeldung,
 Anrufern und Gründen für Ablehnung oder Ende. Es liegt nur im Arbeitsspeicher und ist nach einem Neustart leer.

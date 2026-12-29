@@ -31,6 +31,7 @@ HTTP-Schnittstelle (Token per ?token=... oder Header X-Token):
   GET|POST /admin/button    Pushbutton ansehen / ändern (Ton, Pause, ein/aus)
   POST /admin/button/new    Neues Pushbutton-Token, das alte gilt sofort nicht mehr
   GET|POST /admin/phone     Telefon ansehen / ändern: Wer die Nummer anruft, spricht live über das Horn
+                            oder wählt in einem Menü mit Zifferntasten, was am Horn läuft
   POST /admin/phone/hangup  Laufenden Anruf beenden
 
 Der Token aus der Konfiguration ist der Admin-Token und darf alles. Gäste haben einen
@@ -108,6 +109,9 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 PLAN_HOURS = 3             # so weit voraus liest der Pushbutton vor
 PLAN_LATE_MIN = 5          # so lange nach Beginn wird ein Vortrag noch genannt
 SIP_SERVER = "voip.eventphone.de"
+LIVE = "@live"             # Auswahl für eine Zifferntaste: live sprechen
+RANDOM = "@random"         # ... oder irgendein Ton aus der Bibliothek
+MENU_PAUSE_S = 6           # so lange nach der letzten Taste beginnt die Anleitung im Hörer von vorn
 PHONE_LIMITS = (30, 60, 120, 300)  # so viele Sekunden kann ein Anruf dauern
 GUEST_TALK_S = 20          # so lange darf ein Gast am Stück live sprechen
 GUEST_MESSAGE_S = 32       # längste Sprachnachricht eines Gasts, die App nimmt höchstens 30 s auf
@@ -215,7 +219,9 @@ class Button(Guest):
 class PhoneSettings:
     """Telefon: Zugangsdaten und Einstellungen, gespeichert als JSON. Das Passwort verlässt den Pi nicht."""
 
-    DEFAULTS = {"enabled": False, "chime": True, "limit": 60, "volume": 70, "server": SIP_SERVER, "user": "", "password": ""}
+    DEFAULTS = {"enabled": False, "chime": True, "limit": 60, "volume": 70, "server": SIP_SERVER, "user": "", "password": "",
+                # menu: Zifferntasten statt gleich live. guide: Ton mit der Anleitung, None = die Stimme spricht sie
+                "menu": False, "guide": None, "keys": {"0": "pipi-langstrumpf", "1": "rickroll", "6": RANDOM}}
     save = Guest.save
 
     def __init__(self, path):
@@ -233,12 +239,18 @@ class PhoneSettings:
         """Ändert die Einstellungen. Wirft ValueError bei ungültigen Werten."""
         data = dict(self.data)
         for key, value in new.items():
-            if key in ("enabled", "chime") and isinstance(value, bool):
+            if key in ("enabled", "chime", "menu") and isinstance(value, bool):
                 data[key] = value
             elif key == "limit" and type(value) is int and value in PHONE_LIMITS:
                 data[key] = value
             elif key == "volume" and type(value) is int and 0 <= value <= 100:
                 data[key] = value
+            elif key == "guide" and (value is None or isinstance(value, str) and CLIP_NAME.match(value)):
+                data[key] = value
+            elif key == "keys" and isinstance(value, dict) and all(
+                    re.fullmatch("[0-9]", k) and isinstance(v, str) and (v in (LIVE, RANDOM) or CLIP_NAME.match(v))
+                    for k, v in value.items()):
+                data[key] = dict(sorted(value.items()))
             elif key == "user" and isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._+-]{1,40}", value):
                 data[key] = value
             elif key == "password" and isinstance(value, str) and 0 < len(value) <= 100 and value.isprintable():
@@ -252,6 +264,21 @@ class PhoneSettings:
             raise ValueError("Bitte zuerst Nummer und Passwort speichern")
         self.data = data
         self.save()
+
+    def replace_clip(self, old, new):
+        """Ein Ton heisst jetzt anders (new) oder wurde gelöscht (None)."""
+        d = self.data
+        keys = {k: new if v == old else v for k, v in d["keys"].items() if new or v != old}
+        guide = new if d["guide"] == old else d["guide"]
+        if keys != d["keys"] or guide != d["guide"]:
+            self.data = {**d, "keys": keys, "guide": guide}
+            self.save()
+
+    def guide_text(self):
+        """Die Anleitung für den Anrufer, passend zu den belegten Tasten."""
+        names = {LIVE: "to speak live on the horn", RANDOM: "for a random sound"}
+        lines = [f"Dial {k} {names.get(v) or 'for ' + re.sub('[-_]+', ' ', v)}." for k, v in self.data["keys"].items()]
+        return " ".join(["Welcome.", *lines])
 
     def gain(self):
         """Reglerstellung als Faktor: 70 ist normal, 100 sind 9 dB mehr, 0 ist stumm."""
@@ -614,6 +641,8 @@ def make_app(cfg):
     pressed = {"sound": None}  # was der Pushbutton zuletzt gestartet hat
     presses = telefon.Journal()  # jeder Druck auf den Pushbutton, auch abgelehnte
     phone_settings = PhoneSettings(state_file.with_name("phone.json"))
+    oncall = {"live": False}  # spricht der Anrufer gerade am Horn, oder ist er im Menü?
+    guide = {"key": None, "sound": None}  # die Anleitung fürs Telefon, fertig umgerechnet
     last_call = {}  # wer zuletzt angerufen hat, nur im Speicher
     message_file = state_file.with_name("message.wav")
     speech_file = state_file.with_name("speech.wav")
@@ -909,21 +938,94 @@ def make_app(cfg):
         log.info("Pushbutton: neues Token")
         return button_info()
 
-    def phone_accept(number, name):
-        """Hebt nur ab, wenn niemand spricht. Wie in der App unterbricht Live-Sprache laufende Töne."""
+    def phone_live_start():
+        """Belegt das Horn für den Anrufer. Wie in der App unterbricht Live-Sprache laufende Töne."""
         if state["talking"]:
             return False
-        state["talking"] = True
+        state["talking"] = oncall["live"] = True
         new_request()
         state["by_guest"] = False
         return True
 
+    def phone_accept(number, name):
+        """Hebt nur ab, wenn niemand spricht. Im Menü stört ein Anruf nicht, das Horn bleibt frei."""
+        oncall["live"] = False
+        return phone_settings.data["menu"] or phone_live_start()
+
     async def phone_call(call):
-        """Ein Anruf: Gong, Ton für den Anrufer, dann seine Sprache live über das Horn."""
-        limit = phone_settings.data["limit"]
         last_call.clear()
         last_call.update(number=call.number, name=call.name, time=time.time(), seconds=None)
         log.info("Anruf von %s", call.number)
+        try:
+            if oncall["live"] or await phone_menu(call):
+                await phone_live(call)
+        finally:
+            call.finish("beendet")
+            if oncall["live"]:
+                state["talking"] = oncall["live"] = False
+            last_call["seconds"] = round(time.monotonic() - call.started)
+            log.info("Anruf von %s beendet: %s", call.number, call.reason)
+
+    async def phone_menu(call):
+        """Die Anleitung hört nur der Anrufer, der gewählte Ton läuft am Horn. True: er will live sprechen."""
+        timer = asyncio.get_running_loop().call_later(phone_settings.data["limit"], call.finish, "Zeit abgelaufen")
+        own = last = None  # der Ton, den dieser Anruf gestartet hat, und der letzte zufällige
+        call.open_menu()
+        call.play(guide["sound"] or telefon.BEEP)
+        call.note("Menü: Der Anrufer hört " + ("die Anleitung" if guide["sound"] else "nur einen Piepton, die Anleitung ist noch nicht bereit"))
+        try:
+            while True:
+                digit = await call.digit(MENU_PAUSE_S)
+                if call.over.is_set():
+                    return False
+                running = own is not None and own.returncode is None
+                if digit is None:
+                    if guide["sound"] and not call.tones and not running:
+                        call.play(guide["sound"])
+                    continue
+                if digit in "*#":
+                    call.play(guide["sound"] or telefon.BEEP)
+                    continue
+                name = phone_settings.data["keys"].get(digit)
+                if name == LIVE:
+                    if phone_live_start():
+                        call.note(f"Taste {digit}: live sprechen")
+                        return True
+                    problem = "abgelehnt, es spricht schon jemand"
+                else:
+                    if name == RANDOM:
+                        names = [n for n in list_clips() if n != phone_settings.data["guide"]]
+                        name = last = secrets.choice([n for n in names if n != last] or names or [None])
+                    path = clips / f"{name}.wav"
+                    # Den eigenen Ton darf der Anrufer mit einer neuen Taste ablösen, andere nicht
+                    if not name:
+                        problem = "nicht belegt"
+                    elif not path.is_file():
+                        problem = f"Ton {name} fehlt in der Bibliothek"
+                    elif not horn_free() and not (running and own is player.proc and not state["preparing"]):
+                        problem = "abgelehnt, am Horn läuft gerade etwas"
+                    else:
+                        problem = None
+                if problem:
+                    call.play(telefon.DENIED)
+                    call.note(f"Taste {digit}: {problem}")
+                    continue
+                new_request()
+                state["by_guest"] = False
+                state["preparing"] += 1
+                try:
+                    own = await player.play_files([path], f"clip:{name}")
+                finally:
+                    state["preparing"] -= 1
+                call.play(telefon.BEEP)
+                call.note(f"Taste {digit}: spielt {name}")
+                log.info("Telefon Taste %s: %s", digit, name)
+        finally:
+            timer.cancel()
+
+    async def phone_live(call):
+        """Gong, Ton für den Anrufer, dann seine Sprache live über das Horn."""
+        limit = phone_settings.data["limit"]
         live, timer = None, None
         call.voice.volume = phone_settings.gain()
         try:
@@ -942,20 +1044,44 @@ def make_app(cfg):
         except (ConnectionResetError, BrokenPipeError) as e:
             log.warning("Wiedergabe abgebrochen: %s", e)
         finally:
+            if timer:
+                timer.cancel()
+            if live and not live.stdin.is_closing():
+                live.stdin.close()
+                try:
+                    await asyncio.wait_for(live.wait(), 5)
+                except asyncio.TimeoutError:
+                    pass
+
+    async def guide_loop():
+        """Hält die Anleitung fürs Telefon bereit: Sprechen und Umrechnen dauern auf dem Pi ein paar Sekunden."""
+        while True:
+            await asyncio.sleep(1)
+            d = phone_settings.data
+            if not (d["enabled"] and d["menu"]):
+                continue
             try:
-                if timer:
-                    timer.cancel()
-                call.finish("beendet")
-                if live and not live.stdin.is_closing():
-                    live.stdin.close()
-                    try:
-                        await asyncio.wait_for(live.wait(), 5)
-                    except asyncio.TimeoutError:
-                        pass
-            finally:
-                state["talking"] = False
-                last_call["seconds"] = round(time.monotonic() - call.started)
-                log.info("Anruf von %s beendet: %s", call.number, call.reason)
+                if d["guide"]:
+                    path = clips / f"{d['guide']}.wav"
+                    key = d["guide"], path.stat().st_mtime_ns
+                else:
+                    key = voiced([("en", phone_settings.guide_text())])
+                if key == guide["key"]:
+                    continue
+                guide["sound"] = None  # lieber keine Anleitung als eine falsche
+                if d["guide"]:
+                    wav = path.read_bytes()
+                elif speech.installed():
+                    wav = await speech.wav_parts(key)
+                else:
+                    guide["key"] = key
+                    continue
+                guide["sound"] = await asyncio.to_thread(telefon.guide_audio, clean_wav(wav))
+                guide["key"] = key
+            except Exception as e:  # später noch einmal versuchen
+                guide["key"] = None
+                log.warning("Anleitung fürs Telefon: %r", e)
+                await asyncio.sleep(10)
 
     phone = telefon.Phone(phone_settings.login, phone_accept, phone_call)
 
@@ -964,6 +1090,8 @@ def make_app(cfg):
         return web.json_response({"ok": True, **{k: v for k, v in d.items() if k != "password"},
                                   "password_set": bool(d["password"]), "online": phone.online, "error": phone.error,
                                   "calling": phone.call is not None, "last": last_call or None,
+                                  "clips": list_clips(), "speech": bool(speech.installed()),
+                                  "guide_text": phone_settings.guide_text(), "guide_ready": guide["sound"] is not None,
                                   "events": list(phone.events)})
 
     async def phone_get(request):
@@ -973,6 +1101,11 @@ def make_app(cfg):
         before = phone_settings.login()
         try:
             new = dict(await request.json())
+            old, known = phone_settings.data, [None, LIVE, RANDOM, *list_clips()]
+            keys = new["keys"] if isinstance(new.get("keys"), dict) else {}
+            if new.get("guide") not in known and new["guide"] != old["guide"] or any(
+                    v not in known and v != old["keys"].get(k) for k, v in keys.items()):
+                return err(400, "Diesen Ton gibt es in der Bibliothek nicht")
             phone_settings.change(new)
         except (ValueError, TypeError) as e:
             return err(400, str(e) or "Ungültige Anfrage")
@@ -990,15 +1123,18 @@ def make_app(cfg):
 
     async def start_phone(app):
         app["phone"] = asyncio.ensure_future(phone.run())
+        app["guide"] = asyncio.ensure_future(guide_loop())
 
     async def stop_phone(app):
         app["phone"].cancel()
-        await asyncio.gather(app["phone"], return_exceptions=True)
+        app["guide"].cancel()
+        await asyncio.gather(app["phone"], app["guide"], return_exceptions=True)
 
     async def stop(request):
-        if phone.call and not is_guest(request):
+        if phone.call and not is_guest(request) and (oncall["live"] or not state["talking"]):
             phone.call.hangup()
-            return web.json_response({"ok": True})
+            if oncall["live"]:
+                return web.json_response({"ok": True})
         if state["guest_ws"] is not None and not is_guest(request):
             await guest_off()  # der Admin darf auch einen sprechenden Gast stoppen
             return web.json_response({"ok": True})
@@ -1302,6 +1438,7 @@ def make_app(cfg):
             return err(409, f"Der Name '{to}' ist schon vergeben")
         path.rename(target)
         button.replace_clip(name, to)
+        phone_settings.replace_clip(name, to)
         return web.json_response({"ok": True, "clips": list_clips()})
 
     async def delete(request):
@@ -1311,6 +1448,7 @@ def make_app(cfg):
             return err(404, "Clip nicht gefunden")
         path.unlink()
         button.replace_clip(name, None)  # ein neuer Ton mit demselben Namen soll nicht von selbst gelten
+        phone_settings.replace_clip(name, None)
         return web.json_response({"ok": True, "clips": list_clips()})
 
     async def set_mixer(value):

@@ -37,6 +37,9 @@
   .log { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
   .callvol { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
   .callvol[hidden] { display: none; }
+  #tkeys label { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; color: var(--text); font-size: 15px; }
+  #tkeys b { width: 14px; text-align: center; }
+  #tkeys select { flex: 1; min-width: 0; }
   .callvol input { flex: 1; min-width: 0; accent-color: var(--accent); }
   .callvol output { width: 48px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
   .site .vol[hidden] { display: none; }
@@ -311,10 +314,18 @@
   <button type="button" id="ttoggle" class="big"></button>
   <fieldset>
     <legend>Bei einem Anruf</legend>
-    <label class="inline"><input type="checkbox" id="tchime"> Zuerst Gong</label>
+    <select id="tmode" aria-label="Was passiert bei einem Anruf" style="width:100%; margin-bottom:8px"><option value="live">Gleich live am Horn</option><option value="menu">Menü mit Zifferntasten</option></select>
+    <label class="inline"><input type="checkbox" id="tchime"> Vor Live-Durchsagen zuerst Gong</label>
     <label class="inline" style="margin-top:8px">Höchstens
       <select id="tlimit"><option value="30">30 s</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label>
-    <p class="muted" style="margin:8px 0 0">Der Anrufer hört einen Piepton, danach ist er live. Jeder, der die Nummer wählt, kann sprechen.</p>
+    <p id="tinfo" class="muted" style="margin:8px 0 0"></p>
+  </fieldset>
+  <fieldset id="tmenu">
+    <legend>Zifferntasten</legend>
+    <div id="tkeys"></div>
+    <label for="tguide" style="margin-top:12px">Anleitung im Hörer</label>
+    <select id="tguide" style="width:100%"></select>
+    <p id="tguideinfo" class="muted" role="status" style="margin:8px 0 0; overflow-wrap:anywhere"></p>
   </fieldset>
   <fieldset>
     <legend>Protokoll</legend>
@@ -524,7 +535,7 @@ function renderSites() {
     let sub = "nicht erreichbar";
     if (s.online) {
       sub = "bereit";
-      if (s.info.phone?.calling) sub = `Anruf von ${callerName(s.info.phone.last)}`;
+      if (s.info.phone?.calling && (s.info.talking || !s.info.playing)) sub = `Anruf von ${callerName(s.info.phone.last)}`;
       else if (s.info.talking) sub = "live";
       else if (s.info.playing) sub = "spielt " + ({ message: "Sprachnachricht", speech: "Textansage", vortrag: "Vortragsansage", button: `${s.info.sound === "@fahrplan" ? "Fahrplan" : pretty(s.info.sound || "")} (Pushbutton)` }[s.info.playing] || s.info.playing.replace(/^clip:/, ""));
     }
@@ -739,12 +750,18 @@ function showPhone(d) {
   $("tstate").textContent = (!ready ? "Noch nicht eingerichtet: Bitte unten Nummer und Passwort speichern."
     : !d.enabled ? "Ausgeschaltet: Anrufe kommen nicht an."
     : d.calling ? `Anruf läuft: ${callerName(d.last)}`
-    : d.online ? `Bereit. Anrufe auf ${d.user} sind live am Horn zu hören.`
+    : d.online ? `Bereit. Anrufe auf ${d.user} ${d.menu ? "kommen ins Menü" : "sind live am Horn zu hören"}.`
     : d.error ? `Nicht angemeldet: ${d.error}` : "Wird angemeldet …") + (d.calling ? "" : last);
   $("ttoggle").textContent = d.enabled ? "Telefon ausschalten" : "Telefon einschalten";
   $("ttoggle").className = "big " + (d.enabled ? "lock" : "free");
   $("ttoggle").disabled = !ready && !d.enabled;
   $("tchime").checked = d.chime;
+  $("tmode").value = d.menu ? "menu" : "live";
+  $("tmenu").hidden = !d.menu;
+  $("tinfo").textContent = d.menu
+    ? "Der Anrufer hört die Anleitung im Hörer und wählt eine Ziffer. Der Ton läuft dann am Horn, nicht im Hörer. Jeder, der die Nummer wählt, kann das."
+    : "Der Anrufer hört einen Piepton, danach ist er live. Jeder, der die Nummer wählt, kann sprechen.";
+  showKeys(d);
   $("tlimit").value = String(d.limit);
   $("tserver").textContent = `Zugangsdaten für ${d.server}`;
   if (first) $("tuser").value = d.user;
@@ -752,12 +769,44 @@ function showPhone(d) {
   $("thang").hidden = !d.calling;
   showLog($("tlog"), d.events);
 }
+let keysShown = null;
+function showKeys(d) {
+  const state = JSON.stringify([d.clips, d.keys, d.guide, d.speech]);
+  if (state !== keysShown) {  // sonst klappt eine offene Auswahl jede Sekunde zu
+    keysShown = state;
+    const choice = (value, first) => {
+      const options = [...first, ...d.clips.map((c) => new Option(pretty(c), c))];
+      if (!options.some((o) => o.value === value)) options.push(new Option(`${pretty(value)} (fehlt)`, value));
+      return options;
+    };
+    $("tkeys").replaceChildren(...[..."1234567890"].map((key) => {
+      const label = document.createElement("label"), name = document.createElement("b"), select = document.createElement("select");
+      const value = d.keys[key] || "";
+      name.textContent = key;
+      select.append(...choice(value, [new Option("Nichts", ""), new Option("Zufälliger Ton", "@random"), new Option("Live sprechen", "@live")]));
+      select.value = value;
+      select.onchange = () => {
+        const keys = { ...tdata.keys };
+        if (select.value) keys[key] = select.value; else delete keys[key];
+        phoneApi("/admin/phone", { keys });
+      };
+      label.append(name, select);
+      return label;
+    }));
+    $("tguide").replaceChildren(...choice(d.guide || "", [new Option("Automatisch gesprochen", "")]));
+    $("tguide").value = d.guide || "";
+  }
+  $("tguideinfo").textContent = !d.guide && !d.speech ? "Die Sprachausgabe ist nicht installiert. Bitte einen Ton aus der Bibliothek wählen, sonst hört der Anrufer nur einen Piepton."
+    : (d.guide ? "Dieser Ton läuft nur im Hörer." : `«${d.guide_text}»`)
+      + (d.enabled && d.menu && !d.guide_ready ? " Wird gerade vorbereitet …" : "");
+}
 async function phoneApi(path, body) {
   try {
     showPhone(await api(sites[0], path, body ? postJson(body) : {}));
     return true;
   } catch (e) {
     toast("Telefon: " + e.message, "err");
+    keysShown = null;
     if (tdata) showPhone(tdata);
     return false;
   }
@@ -777,6 +826,8 @@ setInterval(async () => {
 $("tclose").onclick = () => $("tdlg").close();
 $("tdlg").addEventListener("close", () => { $("tpass").value = ""; });
 $("ttoggle").onclick = () => phoneApi("/admin/phone", { enabled: !tdata.enabled });
+$("tmode").onchange = () => phoneApi("/admin/phone", { menu: $("tmode").value === "menu" });
+$("tguide").onchange = () => phoneApi("/admin/phone", { guide: $("tguide").value || null });
 $("tchime").onchange = () => phoneApi("/admin/phone", { chime: $("tchime").checked });
 $("tlimit").onchange = () => phoneApi("/admin/phone", { limit: Number($("tlimit").value) });
 $("thang").onclick = () => phoneApi("/admin/phone/hangup", {});
